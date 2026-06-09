@@ -42,23 +42,51 @@ function parseKie<T>(label: string, text: string): T {
   return j as T;
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** fetch + text with retries on transient failures (network error, 429, 5xx). */
+async function kieFetchText(url: string, init: RequestInit, label: string): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    let r: Response;
+    try {
+      r = await fetch(url, init);
+    } catch (e) {
+      // Network error ("fetch failed", DNS, timeout) — retry a few times.
+      if (attempt < 3) {
+        await sleep(2000 * attempt);
+        continue;
+      }
+      throw new Error(`kie.ai ${label}: ${(e as Error).message}`);
+    }
+    const text = await r.text();
+    if (r.ok) return text;
+    if ((r.status === 429 || r.status >= 500) && attempt < 3) {
+      await sleep(2000 * attempt);
+      continue;
+    }
+    throw new Error(`kie.ai ${label} ${r.status}: ${text.slice(0, 250)}`);
+  }
+}
+
 async function kiePost<T>(pathName: string, body: unknown): Promise<T> {
-  const r = await fetch(`${BASE}${pathName}`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${kieKey()}`, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const text = await r.text();
-  if (!r.ok) throw new Error(`kie.ai ${pathName} ${r.status}: ${text.slice(0, 250)}`);
+  const text = await kieFetchText(
+    `${BASE}${pathName}`,
+    {
+      method: "POST",
+      headers: { Authorization: `Bearer ${kieKey()}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    pathName
+  );
   return parseKie<T>(pathName, text);
 }
 
 async function kieGet<T>(pathWithQuery: string): Promise<T> {
-  const r = await fetch(`${BASE}${pathWithQuery}`, {
-    headers: { Authorization: `Bearer ${kieKey()}` },
-  });
-  const text = await r.text();
-  if (!r.ok) throw new Error(`kie.ai ${pathWithQuery} ${r.status}: ${text.slice(0, 250)}`);
+  const text = await kieFetchText(
+    `${BASE}${pathWithQuery}`,
+    { headers: { Authorization: `Bearer ${kieKey()}` } },
+    pathWithQuery
+  );
   return parseKie<T>(pathWithQuery, text);
 }
 
