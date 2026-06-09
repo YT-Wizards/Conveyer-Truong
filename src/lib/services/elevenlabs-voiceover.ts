@@ -1,9 +1,11 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { getSetting } from "../settings";
 import { log } from "../logger";
 import { probeDurationSafe } from "./video-assemble";
+import { synthesizeFullScript } from "./tts";
 
 /**
  * ElevenLabs full-script voiceover WITH word timings.
@@ -107,7 +109,116 @@ function voiceSettings(): Record<string, number | boolean> {
   return out;
 }
 
+/**
+ * Voiceover router. ElevenLabs (direct) is the default and gives native per-word
+ * timestamps. Other providers (69labs / HeyGen / MiniMax via the shared TTS
+ * engine) return audio only, so we recover word timings with Groq Whisper, and
+ * fall back to a proportional split if no Groq key is configured.
+ */
 export async function synthesizeVoiceover(
+  runId: string,
+  script: string,
+  outDir: string,
+  opts: { voiceOverride?: string | null } = {}
+): Promise<Voiceover> {
+  const provider = (getSetting("VOICEOVER_PROVIDER") || "elevenlabs").toLowerCase();
+  if (provider === "elevenlabs") {
+    return synthesizeElevenLabs(runId, script, outDir, opts);
+  }
+  return synthesizeViaProvider(runId, script, outDir, provider, opts);
+}
+
+/**
+ * Non-ElevenLabs voiceover: synthesize one continuous mp3 through the shared TTS
+ * engine (69labs / heygen / minimax / openai), then align word timings.
+ */
+async function synthesizeViaProvider(
+  runId: string,
+  script: string,
+  outDir: string,
+  provider: string,
+  opts: { voiceOverride?: string | null }
+): Promise<Voiceover> {
+  log(runId, "info", `Voiceover via ${provider} (timing via Groq Whisper)`, { stage: "voiceover" });
+  const outPath = path.join(outDir, "voiceover.mp3");
+  const { durationSec } = await synthesizeFullScript(runId, script.trim(), outPath, {
+    voiceOverride: opts.voiceOverride,
+    provider,
+  });
+  const words = await alignWords(runId, outPath, script, durationSec);
+  log(runId, "success", `Voiceover ready: ${durationSec.toFixed(1)}s, ${words.length} words timed`, {
+    stage: "voiceover",
+  });
+  return { filePath: outPath, durationSec, words };
+}
+
+/**
+ * Recover per-word timings for an mp3. Prefers Groq Whisper word timestamps;
+ * falls back to a proportional even split (so a run never fails just because no
+ * Groq key is set).
+ */
+async function alignWords(runId: string, mp3Path: string, script: string, durationSec: number): Promise<WordTiming[]> {
+  const groqKey = getSetting("GROQ_API_KEY");
+  if (groqKey) {
+    try {
+      const w = await whisperWords(mp3Path, groqKey);
+      if (w.length > 0) return w;
+    } catch (e) {
+      log(runId, "warn", `Whisper alignment failed (${(e as Error).message.slice(0, 120)}) — using proportional timing`, {
+        stage: "voiceover",
+      });
+    }
+  } else {
+    log(runId, "warn", "No GROQ_API_KEY — using proportional word timing (add a free Groq key for accurate sync)", {
+      stage: "voiceover",
+    });
+  }
+  return proportionalWords(script, durationSec);
+}
+
+/** Groq Whisper (whisper-large-v3) word-level timestamps. */
+async function whisperWords(mp3Path: string, groqKey: string): Promise<WordTiming[]> {
+  const ff = getSetting("FFMPEG_PATH") || "ffmpeg";
+  const wav = path.join(os.tmpdir(), `vo-align-${process.pid}-${Date.now()}.mp3`);
+  const ex = spawnSync(ff, ["-y", "-i", mp3Path, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", wav], { stdio: "pipe" });
+  if (ex.status !== 0) throw new Error("ffmpeg audio extract for alignment failed");
+  try {
+    const fd = new FormData();
+    fd.append("file", new Blob([fs.readFileSync(wav)], { type: "audio/mpeg" }), "audio.mp3");
+    fd.append("model", "whisper-large-v3");
+    fd.append("response_format", "verbose_json");
+    fd.append("timestamp_granularities[]", "word");
+    const r = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${groqKey}` },
+      body: fd,
+    });
+    if (!r.ok) throw new Error(`Groq Whisper ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    const j = (await r.json()) as { words?: { word: string; start: number; end: number }[] };
+    return (j.words ?? [])
+      .map((w) => ({ word: (w.word || "").trim(), startMs: Math.round(w.start * 1000), endMs: Math.round(w.end * 1000) }))
+      .filter((w) => w.word.length > 0);
+  } finally {
+    try {
+      fs.unlinkSync(wav);
+    } catch {}
+  }
+}
+
+/** Even split of the script's words across the audio duration (no API needed). */
+function proportionalWords(script: string, durationSec: number): WordTiming[] {
+  const tokens = script.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return [];
+  const totalMs = Math.max(1, Math.round(durationSec * 1000));
+  const per = totalMs / tokens.length;
+  return tokens.map((word, i) => ({
+    word,
+    startMs: Math.round(i * per),
+    endMs: Math.round((i + 1) * per),
+  }));
+}
+
+async function synthesizeElevenLabs(
   runId: string,
   script: string,
   outDir: string,

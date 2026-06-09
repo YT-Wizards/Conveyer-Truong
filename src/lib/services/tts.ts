@@ -22,9 +22,9 @@ async function dispatchTts(
   runId: string,
   text: string,
   outPath: string,
-  options: { voiceOverride?: string | null }
+  options: { voiceOverride?: string | null; provider?: string }
 ): Promise<void> {
-  const provider = (getSetting("TTS_PROVIDER") || "heygen").toLowerCase();
+  const provider = (options.provider || getSetting("TTS_PROVIDER") || "heygen").toLowerCase();
   if (provider === "heygen") {
     await heygenTts(runId, text, outPath, options.voiceOverride);
   } else if (provider === "69labs") {
@@ -89,9 +89,9 @@ export async function synthesizeFullScript(
   runId: string,
   text: string,
   outPath: string,
-  options: { voiceOverride?: string | null } = {}
+  options: { voiceOverride?: string | null; provider?: string } = {}
 ): Promise<TtsResult> {
-  const provider = (getSetting("TTS_PROVIDER") || "heygen").toLowerCase();
+  const provider = (options.provider || getSetting("TTS_PROVIDER") || "heygen").toLowerCase();
   log(runId, "info", `TTS full script (${provider}, ${text.length} chars)`, {
     stage: "tts",
   });

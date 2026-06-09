@@ -87,6 +87,7 @@ export const SETTING_KEYS = [
   "STOCK_FOOTAGE_MIN_DURATION",// seconds — skip stock stingers shorter than this
 
   // ── Avatar documentary mode ───────────────────────────────────────
+  "VOICEOVER_PROVIDER",        // elevenlabs (direct, word-timestamps) | 69labs | heygen | minimax
   "ELEVENLABS_VOICE_ID",       // ElevenLabs narration voice_id (the script voiceover)
   "ELEVENLABS_MODEL",          // eleven_multilingual_v2 (default) | eleven_flash_v2_5
   "SECONDS_PER_VISUAL",        // seconds each image/clip stays on screen (default 4.5)
@@ -272,6 +273,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   STOCK_FOOTAGE_MIN_DURATION: "4",
 
   // Avatar documentary mode
+  VOICEOVER_PROVIDER: "elevenlabs",
   ELEVENLABS_VOICE_ID: "",
   ELEVENLABS_MODEL: "eleven_multilingual_v2",
   SECONDS_PER_VISUAL: "4.5",
