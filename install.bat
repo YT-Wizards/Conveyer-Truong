@@ -1,11 +1,11 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title Conveyer Grok — Installation
+title Conveyer Patrice — Installation
 
 echo.
 echo ============================================
-echo   Conveyer Grok — installation
+echo   Conveyer Patrice — installation
 echo ============================================
 echo.
 

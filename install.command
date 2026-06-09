@@ -1,12 +1,12 @@
 #!/bin/bash
-# Conveyer Grok — one-time installer (macOS / Linux)
+# Conveyer Patrice — one-time installer (macOS / Linux)
 # Double-click this file in Finder to install npm dependencies.
 
 cd "$(dirname "$0")"
 
 echo ""
 echo "============================================"
-echo "  Conveyer Grok — installation"
+echo "  Conveyer Patrice — installation"
 echo "============================================"
 echo ""
 
