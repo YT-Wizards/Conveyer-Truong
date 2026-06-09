@@ -31,6 +31,34 @@ export default function ParametresPage() {
   const val = (k: string) => (k in dirty ? dirty[k] : s[k] ?? "");
   const set = (k: string, v: string) => setDirty((d) => ({ ...d, [k]: v }));
 
+  // Real-footage sources: enable/disable + priority (order). Stored as the
+  // FOOTAGE_SOURCES CSV the pipeline reads (first = tried first).
+  const ALL_FOOTAGE = [
+    { id: "pexels", label: "Pexels" },
+    { id: "pixabay", label: "Pixabay" },
+    { id: "openverse", label: "Openverse" },
+    { id: "wikimedia", label: "Wikimedia" },
+  ];
+  const footageList = (): string[] => {
+    const raw = val("FOOTAGE_SOURCES") || "pexels,pixabay,openverse,wikimedia";
+    const list = raw
+      .split(/[,\n;]+/)
+      .map((x) => x.trim().toLowerCase())
+      .filter((x) => ALL_FOOTAGE.some((f) => f.id === x));
+    return list.length ? Array.from(new Set(list)) : ALL_FOOTAGE.map((f) => f.id);
+  };
+  const writeFootage = (list: string[]) => set("FOOTAGE_SOURCES", list.join(","));
+  const toggleFootage = (id: string) => {
+    const list = footageList();
+    if (list.includes(id)) {
+      const next = list.filter((x) => x !== id);
+      if (next.length > 0) writeFootage(next); // never disable all
+    } else {
+      writeFootage([...list, id]);
+    }
+  };
+  const setFootagePriority = (id: string) => writeFootage([id, ...footageList().filter((x) => x !== id)]);
+
   async function save() {
     setSaving(true);
     try {
@@ -138,8 +166,35 @@ export default function ParametresPage() {
           {field(tr("Google Gemini — clé API (requêtes visuelles)", "Google Gemini — API key (visual queries)"), "GOOGLE_API_KEY")}
           {field(tr("69labs — clé API (si provider 69labs)", "69labs — API key (if provider is 69labs)"), "LABS69_API_KEY")}
           {field(tr("Style images IA par défaut", "Default AI image style"), "AI_IMAGE_STYLE")}
+
+          <div>
+            <label className="label">{tr("Sources de footage réel (1ère = priorité)", "Real footage sources (1st = priority)")}</label>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center", marginBottom: 8 }}>
+              {ALL_FOOTAGE.map((src) => (
+                <label key={src.id} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
+                  <input type="checkbox" checked={footageList().includes(src.id)} onChange={() => toggleFootage(src.id)} />
+                  {src.label}
+                </label>
+              ))}
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span className="faint" style={{ fontSize: 12 }}>{tr("Priorité :", "Priority:")}</span>
+              <select className="input" style={{ maxWidth: 240 }} value={footageList()[0] ?? ""} onChange={(e) => setFootagePriority(e.target.value)}>
+                {footageList().map((id) => (
+                  <option key={id} value={id}>{ALL_FOOTAGE.find((f) => f.id === id)?.label ?? id}</option>
+                ))}
+              </select>
+            </div>
+            <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
+              {tr(
+                "La 1ère source est essayée en premier. Pour un rendu moins « stock », mets Wikimedia / Openverse en priorité (images d'archive réelles) et garde Pexels / Pixabay en secours. Ajoute leurs clés API ci-dessus.",
+                "The first source is tried first. For a less 'stock' look, prioritize Wikimedia / Openverse (real archive imagery) and keep Pexels / Pixabay as fallback. Add their API keys above."
+              )}
+            </div>
+          </div>
+
           <div className="faint" style={{ fontSize: 12 }}>
-            {tr("Sources de footage réel & options avancées :", "Real footage sources & advanced options:")}{" "}
+            {tr("Autres options avancées :", "Other advanced options:")}{" "}
             <Link href="/settings">{tr("réglages complets →", "full settings →")}</Link>
           </div>
         </div>
