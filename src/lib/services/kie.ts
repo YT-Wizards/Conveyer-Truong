@@ -11,7 +11,7 @@ import { checkCancelled } from "../cancellation";
  *    you must parse → resultUrls[0]).
  *  - Veo dedicated API: POST /api/v1/veo/generate → taskId;
  *    GET /api/v1/veo/record-info → data.successFlag (int) + data.response.resultUrls (array).
- * Auth: `Authorization: Bearer <KIE_API_KEY>`. See docs/PATRICE-DESIGN.md.
+ * Auth: `Authorization: Bearer <KIE_API_KEY>`. See docs/DESIGN.md.
  */
 
 const BASE = "https://api.kie.ai";

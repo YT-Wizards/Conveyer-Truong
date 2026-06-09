@@ -153,7 +153,7 @@ export function Sidebar() {
         </div>
         <div style={{ lineHeight: 1.15 }}>
           <div style={{ fontWeight: 700, fontSize: 14.5, letterSpacing: "-0.02em" }}>
-            Conveyer Patrice
+            Faceless Video Generator
           </div>
           <div style={{ fontSize: 11, color: "var(--fg-faint)" }}>Avatar video studio</div>
         </div>

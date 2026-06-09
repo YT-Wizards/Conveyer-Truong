@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import db from "@/lib/db";
 import { ensureInit } from "@/lib/init";
-import { runPatricePipeline } from "@/lib/patrice-pipeline";
+import { runStudioPipeline } from "@/lib/studio-pipeline";
 import { sanitizeFolderName, pickAvailableFolderName } from "@/lib/run-paths";
 import { getPromptPreset } from "@/lib/prompts";
 import { getAvatar } from "@/lib/avatars";
@@ -80,7 +80,7 @@ export async function POST(req: Request) {
   const folderName = pickAvailableFolderName(baseFolder);
 
   const config = {
-    mode: "patrice",
+    mode: "studio",
     visualMode: body.visualMode ?? channel?.visual_mode ?? "mix",
     secondsPerVisual: body.secondsPerVisual ?? channel?.interval_sec,
     avatarPercent: body.avatarPercent,
@@ -120,9 +120,9 @@ export async function POST(req: Request) {
     );
   }
 
-  runPatricePipeline(id, script).catch((e) => {
+  runStudioPipeline(id, script).catch((e) => {
     // eslint-disable-next-line no-console
-    console.error("patrice pipeline crash", e);
+    console.error("studio pipeline crash", e);
   });
 
   return NextResponse.json({ id, folderName });

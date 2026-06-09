@@ -3,7 +3,7 @@ import { log } from "../logger";
 import type { WordTiming } from "./elevenlabs-voiceover";
 
 /**
- * Patrice beat planner.
+ * Beat planner.
  *
  * 1. Fold the ElevenLabs word timeline into BEATS of ~secondsPerVisual each,
  *    preferring to end a beat on sentence punctuation.

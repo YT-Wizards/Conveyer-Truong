@@ -14,7 +14,7 @@ import {
   type Orientation,
 } from "./stock-footage";
 import type { Scene } from "./scene-split";
-import type { Beat } from "./patrice-plan";
+import type { Beat } from "./studio-plan";
 
 /**
  * Visual source — produces ONE mp4 per visual beat.
@@ -27,7 +27,7 @@ import type { Beat } from "./patrice-plan";
  *
  * Default safe stack (licensed/CC): Pexels, Pixabay, Openverse, Wikimedia.
  * yt-dlp is an opt-in power source, OFF by default (copyright/ToS risk).
- * See docs/PATRICE-DESIGN.md.
+ * See docs/DESIGN.md.
  */
 
 export interface VisualResult {
@@ -62,7 +62,7 @@ async function downloadToFile(url: string, outPath: string, headers?: Record<str
   fs.writeFileSync(outPath, buf);
 }
 
-const UA = "ConveyerPatrice/0.1 (local video tool; contact: operator)";
+const UA = "FacelessVideoGenerator/0.1 (local video tool; contact: operator)";
 
 // ── Providers ────────────────────────────────────────────────────────────────
 

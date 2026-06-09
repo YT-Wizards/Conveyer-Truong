@@ -1,4 +1,4 @@
-# Guide complet — Conveyer Patrice (Faceless Video Generator)
+# Guide complet — Faceless Video Generator
 
 > Un guide pas-à-pas pour **débutants**. Aucune compétence technique requise.
 > Vous collez un script, l'app fabrique une vidéo YouTube complète : une voix
@@ -252,7 +252,7 @@ L'app est gratuite ; vous payez seulement les services que vous utilisez :
 ## 13. Où sont rangés mes fichiers ?
 
 - **Réglages, avatars, historique** : dans un dossier caché de votre profil
-  utilisateur, `~/.conveyer-patrice` (Mac/Linux) ou `C:\Users\VOUS\.conveyer-patrice`
+  utilisateur, `~/.faceless-studio` (Mac/Linux) ou `C:\Users\VOUS\.faceless-studio`
   (Windows). Il n'est **jamais** supprimé par une mise à jour de l'app.
 - **Vidéos générées** : dans ce même dossier, sous `runs/<nom>/final.mp4`
   (téléchargeables aussi depuis la page **Jobs**).

@@ -1,10 +1,10 @@
 # CLAUDE.md — project context for Claude Code
 
-Auto-loaded by Claude Code. Full picture of **Conveyer Patrice**.
+Auto-loaded by Claude Code. Full picture of **Faceless Video Generator**.
 
 ---
 
-## What Conveyer Patrice is
+## What Faceless Video Generator is
 
 A **local web app** that turns a written script into a finished, avatar-fronted
 **documentary YouTube video**. The operator pastes a script and picks a recurring
@@ -16,12 +16,12 @@ or **AI b-roll** (Grok via 69labs) — operator's choice (AI / real / mix). Stil
 images get a **Ken Burns** zoom. Runs entirely on the user's machine
 (Next.js dev server + local SQLite + local FFmpeg).
 
-**Target user**: Patrice (a mentee of Vlad). UX must stay simple.
-**Built from**: Conveyer Grok – Bullnet 2.0 (faceless AI-video pipeline). Patrice
+**Target user**: non-technical YouTube creators. UX must stay simple.
+**Built from**: Conveyer Grok – Bullnet 2.0 (faceless AI-video pipeline). It
 adds the avatar library, the script→ElevenLabs→HeyGen flow, the broader
 real-footage search, and Ken Burns on stills.
 
-**Read `docs/PATRICE-DESIGN.md`** — it has the full design + the confirmed HeyGen,
+**Read `docs/DESIGN.md`** — it has the full design + the confirmed HeyGen,
 ElevenLabs, footage-source and Ken Burns API details.
 
 ---
@@ -29,23 +29,23 @@ ElevenLabs, footage-source and Ken Burns API details.
 ## Stack
 
 - **Next.js 16** (App Router, Turbopack) · **React 19** · **TypeScript** · **Tailwind 4**
-- **better-sqlite3** — local DB at `~/.conveyer-patrice/patrice.db` (override `CONVEYER_PATRICE_DATA_DIR`)
+- **better-sqlite3** — local DB at `~/.faceless-studio/studio.db` (override `FACELESS_STUDIO_DATA_DIR`)
 - **fluent-ffmpeg** / system FFmpeg — voiceover concat, Ken Burns, beat compositing
 - Node ≥ 20. Dev server: `npm run dev` on port 3000.
 
 ---
 
-## The Patrice pipeline (the new core)
+## The studio pipeline (the new core)
 
-`POST /api/patrice` (script + avatarId + visualMode + timing) → inserts a `runs`
-row, snapshots the chosen avatar + channel onto it, fires `runPatricePipeline()`
+`POST /api/studio` (script + avatarId + visualMode + timing) → inserts a `runs`
+row, snapshots the chosen avatar + channel onto it, fires `runStudioPipeline()`
 in the background → UI streams logs at `/runs/[id]`.
 
-`src/lib/patrice-pipeline.ts` `runPatricePipeline(runId, script)`:
+`src/lib/studio-pipeline.ts` `runStudioPipeline(runId, script)`:
 1. **Voiceover** — `services/elevenlabs-voiceover.ts` synthesizes the whole script
    via ElevenLabs `/with-timestamps`, returns `voiceover.mp3` + per-word timings
    (no Whisper pass). Long scripts are chunked + timings offset to one timeline.
-2. **Beats** — `services/patrice-plan.ts` folds words into ~`SECONDS_PER_VISUAL`
+2. **Beats** — `services/studio-plan.ts` folds words into ~`SECONDS_PER_VISUAL`
    beats (sentence-aware), picks ~`AVATAR_FREQUENCY_PERCENT` avatar beats
    (beat 0 = full "avatar", others = "split"), asks Gemini for a concrete visual
    query per b-roll beat, and assigns real-vs-AI source by ratio.
@@ -56,7 +56,7 @@ in the background → UI streams logs at `/runs/[id]`.
    - avatar (avatar/split) → slice that beat's audio, `services/heygen-video.ts`
      generates a HeyGen talking-head clip for just that slice (cheap — only ~15%
      of beats), driven by our ElevenLabs audio.
-4. **Composite** — `services/patrice-assemble.ts` renders each beat silent to its
+4. **Composite** — `services/studio-assemble.ts` renders each beat silent to its
    exact length, concatenates (hard cuts), and muxes the one master voiceover.
 
 The faceless base pipeline (`pipeline.ts`, scene-split) and the old "upload a
@@ -65,7 +65,7 @@ not in the nav.
 
 ---
 
-## Avatar library (Patrice's core feature)
+## Avatar library (the core feature)
 
 - DB table `avatars` (see `db.ts`) + CRUD in `src/lib/avatars.ts`.
 - Create: `/avatars` page → `POST /api/avatars` (multipart: name, description,
@@ -92,7 +92,7 @@ not in the nav.
 
 HeyGen v1/v2 API (supported through 2026-10-31): `X-Api-Key` header; upload asset
 (raw binary) → `image_key`/audio `id`; `/v2/video/generate` with `voice.type:"audio"`
-+ `audio_asset_id`; poll `/v1/video_status.get`. Details in `docs/PATRICE-DESIGN.md`.
++ `audio_asset_id`; poll `/v1/video_status.get`. Details in `docs/DESIGN.md`.
 
 ---
 
@@ -101,7 +101,7 @@ HeyGen v1/v2 API (supported through 2026-10-31): `X-Api-Key` header; upload asse
 - DB lives **outside** the project tree so `git pull` never touches user data.
   Schema changes use `tryAddColumn()` in `db.ts` (no `ADD COLUMN IF NOT EXISTS`).
 - Settings form is schema-driven — add a field in `app/settings/_groups.ts`, and
-  add the key to `SETTING_KEYS` + `DEFAULTS` in `settings.ts`. Patrice keys are
+  add the key to `SETTING_KEYS` + `DEFAULTS` in `settings.ts`. These keys are
   surfaced on the main `/settings` page (see `MAIN_TITLES`).
 - Secrets are masked with `…` to the UI; the save handler skips values still
   containing `…` so it never overwrites a real key with the mask.
@@ -114,7 +114,7 @@ HeyGen v1/v2 API (supported through 2026-10-31): `X-Api-Key` header; upload asse
 1. `npx tsc --noEmit` — 0 errors.
 2. `npx next build` — compiles + prerenders all pages.
 3. `npm run dev`, exercise the changed page. A real end-to-end render needs
-   HeyGen + ElevenLabs keys (Patrice has them).
+   HeyGen + ElevenLabs keys (you provide them).
 
 ## Known follow-ups
 

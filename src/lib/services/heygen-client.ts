@@ -4,8 +4,8 @@ import { getSetting } from "../settings";
  * Shared HeyGen API client — auth + asset upload.
  *
  * HeyGen v1/v2 (supported through 2026-10-31) is what we target; it matches the
- * character/voice/video_inputs shape Conveyer Patrice uses. See
- * docs/PATRICE-DESIGN.md for the full confirmed API surface.
+ * character/voice/video_inputs shape this app uses. See
+ * docs/DESIGN.md for the full confirmed API surface.
  *
  * Auth: `X-Api-Key` header on every call.
  */

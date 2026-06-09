@@ -8,12 +8,12 @@ import { probeDurationSafe } from "./video-assemble";
 /**
  * ElevenLabs full-script voiceover WITH word timings.
  *
- * Patrice's narration is one continuous ElevenLabs performance over the whole
+ * The narration is one continuous ElevenLabs performance over the whole
  * script. We use the `/with-timestamps` endpoint so we get per-character timing
  * in the SAME call — no separate Whisper pass — and fold characters into words.
  * Long scripts are chunked at sentence boundaries (model char limit) and each
  * chunk's timings are offset by the cumulative audio duration so the word list
- * is one global timeline. See docs/PATRICE-DESIGN.md.
+ * is one global timeline. See docs/DESIGN.md.
  */
 
 export interface WordTiming {

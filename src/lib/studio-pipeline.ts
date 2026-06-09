@@ -8,19 +8,19 @@ import { getRunDir } from "./run-paths";
 import { pLimit } from "./plimit";
 import { checkCancelled, clearCancelled, CancelledError } from "./cancellation";
 import { synthesizeVoiceover } from "./services/elevenlabs-voiceover";
-import { planBeats, type Beat } from "./services/patrice-plan";
+import { planBeats, type Beat } from "./services/studio-plan";
 import { acquireVisual } from "./services/visual-source";
 import { generateAvatarClip, type AvatarHandle } from "./services/heygen-video";
-import { assemblePatriceVideo, sliceAudio, type RenderBeat } from "./services/patrice-assemble";
+import { assembleStudioVideo, sliceAudio, type RenderBeat } from "./services/studio-assemble";
 
 /**
- * AVATAR DOCUMENTARY pipeline (Conveyer Patrice).
+ * AVATAR DOCUMENTARY pipeline.
  *
  *   script → ElevenLabs voiceover (+ word timings) → beats → per beat:
  *     real/AI b-roll (Ken Burns on stills) + a HeyGen avatar clip on avatar
  *     beats → composite over the one voiceover → final.mp4.
  *
- * See docs/PATRICE-DESIGN.md for the full design and confirmed API shapes.
+ * See docs/DESIGN.md for the full design and confirmed API shapes.
  */
 
 const updateRun = db.prepare(
@@ -32,7 +32,7 @@ const getAvatarSnapStmt = db.prepare(
 );
 const getVoiceSnapStmt = db.prepare("SELECT preset_voice_id FROM runs WHERE id = ?");
 
-interface PatriceConfig {
+interface StudioConfig {
   visualMode: "ai" | "real" | "mix";
   secondsPerVisual: number;
   avatarPercent: number;
@@ -42,13 +42,13 @@ interface PatriceConfig {
   visualPrompt: string | undefined;
 }
 
-function readConfig(runId: string): PatriceConfig {
+function readConfig(runId: string): StudioConfig {
   const row = getConfigStmt.get(runId) as { config_json: string | null } | undefined;
-  let cfg: Partial<PatriceConfig> & { mode?: string } = {};
+  let cfg: Partial<StudioConfig> & { mode?: string } = {};
   try {
     cfg = row?.config_json ? JSON.parse(row.config_json) : {};
   } catch {}
-  const visualMode = (cfg.visualMode as PatriceConfig["visualMode"]) || "mix";
+  const visualMode = (cfg.visualMode as StudioConfig["visualMode"]) || "mix";
   const realFromMode = visualMode === "ai" ? 0 : visualMode === "real" ? 100 : undefined;
   return {
     visualMode,
@@ -83,7 +83,7 @@ function readAvatar(runId: string): (AvatarHandle & { dbId: number }) | null {
   };
 }
 
-export async function runPatricePipeline(runId: string, script: string): Promise<void> {
+export async function runStudioPipeline(runId: string, script: string): Promise<void> {
   const runDir = getRunDir(runId);
   const audioDir = path.join(runDir, "audio");
   const brollDir = path.join(runDir, "broll");
@@ -98,7 +98,7 @@ export async function runPatricePipeline(runId: string, script: string): Promise
     log(
       runId,
       "info",
-      `Patrice pipeline started · mode=${cfg.visualMode} · ${cfg.secondsPerVisual}s/visual · avatar=${avatar ? `${cfg.avatarPercent}%` : "none"} · real=${cfg.realPercent}%`,
+      `Pipeline started · mode=${cfg.visualMode} · ${cfg.secondsPerVisual}s/visual · avatar=${avatar ? `${cfg.avatarPercent}%` : "none"} · real=${cfg.realPercent}%`,
       { stage: "pipeline" }
     );
 
@@ -192,15 +192,15 @@ export async function runPatricePipeline(runId: string, script: string): Promise
     checkCancelled(runId);
 
     // 4. Composite over the master voiceover.
-    const finalPath = await assemblePatriceVideo(runId, voiceover.filePath, renderBeats, runDir, cfg.format);
+    const finalPath = await assembleStudioVideo(runId, voiceover.filePath, renderBeats, runDir, cfg.format);
     updateRun.run("done", finalPath, runId);
-    log(runId, "success", "Patrice pipeline complete", { stage: "pipeline", data: { finalPath } });
+    log(runId, "success", "Pipeline complete", { stage: "pipeline", data: { finalPath } });
   } catch (e) {
     if (e instanceof CancelledError) {
       log(runId, "warn", "Pipeline cancelled by user", { stage: "pipeline" });
     } else {
       const msg = e instanceof Error ? e.message : String(e);
-      log(runId, "error", `Patrice pipeline crashed: ${msg}`, { stage: "pipeline" });
+      log(runId, "error", `Pipeline crashed: ${msg}`, { stage: "pipeline" });
       updateRun.run("error", null, runId);
     }
   }

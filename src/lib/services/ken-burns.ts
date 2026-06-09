@@ -8,7 +8,7 @@ import { getSetting } from "../settings";
  * The key anti-jitter trick (confirmed in research): pre-upscale the source very
  * large (`scale=8000:-1`) before zoompan, so each frame's motion is many pixels
  * and zoompan's integer-pixel rounding is invisible. `format=yuv420p` is
- * mandatory for browser/QuickTime playback. See docs/PATRICE-DESIGN.md.
+ * mandatory for browser/QuickTime playback. See docs/DESIGN.md.
  */
 
 function ffmpegBin(): string {

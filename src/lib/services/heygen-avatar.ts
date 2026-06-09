@@ -15,7 +15,7 @@ import {
  * HeyGen handle, then marks it "ready". Fire-and-forget from the avatar create
  * route; the UI polls the avatar status.
  *
- * Two engines (docs/PATRICE-DESIGN.md):
+ * Two engines (docs/DESIGN.md):
  *  - talking_photo (default): upload the reference photo → talking_photo_id.
  *    Fast, no training. The video step uses character.type = "talking_photo".
  *  - photo_avatar_group: upload asset → create group → train → first look's

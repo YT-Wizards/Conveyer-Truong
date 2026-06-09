@@ -8,16 +8,15 @@ import os from "node:os";
  * Lives outside the project source tree so Turbopack file-watcher doesn't try
  * to scan SQLite shm/wal files (which can be locked on Windows).
  *
- * Override via CONVEYER_PATRICE_DATA_DIR environment variable.
- * Isolated from Conveyer Grok / Hum Conveyer / Conveyer Isabell so they can
- * coexist on the same machine without DB collisions.
+ * Override via FACELESS_STUDIO_DATA_DIR environment variable.
+ * Isolated from other local apps so they can coexist without DB collisions.
  */
 const DATA_DIR =
-  process.env.CONVEYER_PATRICE_DATA_DIR ??
-  path.join(os.homedir(), ".conveyer-patrice");
+  process.env.FACELESS_STUDIO_DATA_DIR ??
+  path.join(os.homedir(), ".faceless-studio");
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
-const db = new Database(path.join(DATA_DIR, "patrice.db"));
+const db = new Database(path.join(DATA_DIR, "studio.db"));
 // Without WAL: on Windows the .shm file can lock external readers.
 db.pragma("journal_mode = DELETE");
 db.pragma("synchronous = NORMAL");
@@ -82,7 +81,7 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_run_logs_run ON run_logs(run_id, id);
 
   -- Avatar library — the recurring, "memorized" presenters created from a
-  -- reference photo. One row per named avatar. Patrice's core feature.
+  -- reference photo. One row per named avatar.
   --   engine        — 'talking_photo' (default, no training) | 'photo_avatar_group' (trained)
   --   heygen_id     — talking_photo_id, OR the trained look's avatar_id. Set when ready.
   --   group_id      — photo_avatar_group id (only for engine = photo_avatar_group)
@@ -111,7 +110,7 @@ db.exec(`
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 
-  -- Channels (Patrice "Chaîne") — a simple per-channel defaults bundle:
+  -- Channels ("Chaîne") — a simple per-channel defaults bundle:
   --   visual_mode (ai|real|mix), ai_style (AI prompt suffix), interval_sec
   --   (seconds per visual), format (resolution WxH), optional default avatar.
   CREATE TABLE IF NOT EXISTS channels (

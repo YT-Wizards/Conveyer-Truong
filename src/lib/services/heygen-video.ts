@@ -7,7 +7,7 @@ import { uploadAsset, heygenPost, heygenGet } from "./heygen-client";
 /**
  * HeyGen talking-head video generation, driven by OUR ElevenLabs voiceover.
  *
- * Flow (docs/PATRICE-DESIGN.md):
+ * Flow (docs/DESIGN.md):
  *  1. Upload the voiceover MP3 as a HeyGen audio asset → audio_asset_id.
  *  2. POST /v2/video/generate with the avatar character + voice.type "audio".
  *  3. Poll /v1/video_status.get until completed → time-limited video_url.
@@ -88,7 +88,7 @@ export async function generateAvatarClip(
     ],
     dimension: dimension(opts.resolution),
     test: false,
-    title: opts.title || `Patrice avatar ${runId.slice(0, 8)}`,
+    title: opts.title || `Avatar ${runId.slice(0, 8)}`,
   };
 
   const videoId = await createWithRetry(runId, body);

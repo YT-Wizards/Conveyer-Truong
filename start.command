@@ -1,5 +1,5 @@
 #!/bin/bash
-# Conveyer Patrice — daily launcher (macOS / Linux)
+# Faceless Video Generator — daily launcher (macOS / Linux)
 # Double-click this file in Finder to start the dev server and open the browser.
 
 cd "$(dirname "$0")"
@@ -23,7 +23,7 @@ fi
 
 echo ""
 echo "============================================"
-echo "  Conveyer Patrice — starting dev server"
+echo "  Faceless Video Generator — starting dev server"
 echo "  Browser will open at http://localhost:3000"
 echo "  To stop: close this window or press Ctrl+C"
 echo "============================================"

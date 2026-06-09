@@ -70,7 +70,7 @@ export default function CreerVideoPage() {
     if (!script.trim() || busy) return;
     setBusy(true);
     try {
-      const r = await fetch("/api/patrice", {
+      const r = await fetch("/api/studio", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

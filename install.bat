@@ -1,11 +1,11 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title Conveyer Patrice — Installation
+title Faceless Video Generator — Installation
 
 echo.
 echo ============================================
-echo   Conveyer Patrice — installation
+echo   Faceless Video Generator — installation
 echo ============================================
 echo.
 

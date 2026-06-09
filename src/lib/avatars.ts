@@ -9,7 +9,7 @@ import db from "./db";
  * until then `status` is "pending"/"training". The pipeline only uses avatars
  * whose status is "ready".
  *
- * See heygen-avatar.ts for how rows are created/advanced, and docs/PATRICE-DESIGN.md
+ * See heygen-avatar.ts for how rows are created/advanced, and docs/DESIGN.md
  * for the HeyGen API shapes.
  */
 

@@ -86,7 +86,7 @@ export const SETTING_KEYS = [
   "STOCK_FOOTAGE_MAX_HEIGHT",  // 720 | 1080 | 2160 — caps the stock file size
   "STOCK_FOOTAGE_MIN_DURATION",// seconds — skip stock stingers shorter than this
 
-  // ── Patrice: avatar documentary mode ──────────────────────────────
+  // ── Avatar documentary mode ───────────────────────────────────────
   "ELEVENLABS_VOICE_ID",       // ElevenLabs narration voice_id (the script voiceover)
   "ELEVENLABS_MODEL",          // eleven_multilingual_v2 (default) | eleven_flash_v2_5
   "SECONDS_PER_VISUAL",        // seconds each image/clip stays on screen (default 4.5)
@@ -102,7 +102,7 @@ export const SETTING_KEYS = [
   "YT_DLP_ENABLED",            // "1" to allow the yt-dlp YouTube source (OFF by default — copyright risk)
   "YT_DLP_PATH",               // path to yt-dlp(.exe) if not on PATH
 
-  // ── Patrice: AI provider (kie.ai nano-banana/Veo, or 69labs Grok) ──
+  // ── AI provider (kie.ai nano-banana/Veo, or 69labs Grok) ──────────
   "AI_PROVIDER",               // kie | 69labs — engine for AI b-roll + avatar-from-text image
   "KIE_API_KEY",               // kie.ai API key (nano-banana images, Veo video)
   "KIE_IMAGE_MODEL",           // kie.ai image model id (nano-banana)
@@ -271,7 +271,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   STOCK_FOOTAGE_MAX_HEIGHT: "1080",
   STOCK_FOOTAGE_MIN_DURATION: "4",
 
-  // Patrice: avatar documentary mode
+  // Avatar documentary mode
   ELEVENLABS_VOICE_ID: "",
   ELEVENLABS_MODEL: "eleven_multilingual_v2",
   SECONDS_PER_VISUAL: "4.5",
@@ -287,7 +287,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   YT_DLP_ENABLED: "",
   YT_DLP_PATH: "",
 
-  // Patrice: AI provider
+  // AI provider
   AI_PROVIDER: "kie",
   KIE_API_KEY: "",
   KIE_IMAGE_MODEL: "google/nano-banana",

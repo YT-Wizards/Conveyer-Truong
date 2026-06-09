@@ -4,7 +4,7 @@ import db from "./db";
  * Channels ("Chaîne") — a simple per-channel defaults bundle the operator picks
  * when creating a video: visual mode, AI image style, seconds-per-visual, output
  * format, and an optional default avatar. Distinct from the inherited
- * `prompt_presets` (scene-split prompts) — Patrice's model is intentionally simple.
+ * `prompt_presets` (scene-split prompts) — this model is intentionally simple.
  */
 
 export type VisualMode = "ai" | "real" | "mix";

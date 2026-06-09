@@ -4,7 +4,7 @@ import { TopNav } from "./_topnav";
 import { LangProvider } from "./_i18n";
 
 export const metadata = {
-  title: "Conveyer Patrice",
+  title: "Faceless Video Generator",
   description: "Avatar video studio — HeyGen avatar + ElevenLabs voice, illustrated with real internet footage or AI b-roll.",
 };
 

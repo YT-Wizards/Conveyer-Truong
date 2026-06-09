@@ -1,4 +1,4 @@
-# Conveyer Patrice
+# Faceless Video Generator
 
 **A local studio for avatar-fronted documentary YouTube videos — powered by a HeyGen avatar, ElevenLabs voiceover, and real internet footage or AI b-roll.**
 
@@ -12,32 +12,37 @@ Everything runs locally through a simple web interface.
 
 ---
 
-## What makes it Patrice
+## Features
 
-- **Avatar library** — upload a reference photo, give it a name, and reuse that ultra-realistic presenter across every video. The avatar appears *occasionally* during the narration (full-screen or sharing the screen with a visual) — you set how often.
+- **Avatar library** — upload a reference photo (or describe one), give it a name, and reuse that ultra-realistic presenter across every video. The avatar appears *occasionally* during the narration (full-screen or sharing the screen with a visual) — you set how often.
 - **Your voice, your script** — ElevenLabs narrates the exact script you paste (with word-level timing, so visuals cut to the words).
-- **Real or AI visuals** — pull real clips/stills from Pexels, Pixabay, Openverse and Wikimedia (free, licensed), optionally YouTube, or generate AI b-roll — or mix them.
+- **Real or AI visuals** — pull real clips/stills from Pexels, Pixabay, Openverse and Wikimedia (free, licensed), optionally YouTube, or generate AI b-roll (kie.ai nano-banana / Veo, or 69labs Grok) — or mix them.
+- **Channels** — save per-channel defaults (visual mode, AI style, visual prompt, interval, format) and pick one in a click.
 - **Adjustable pacing** — set how many seconds each image/clip stays on screen.
 - **Low cost** — the avatar is rendered only for the beats where it appears, and licensed footage is free.
+- **Bilingual UI** — English / French toggle.
 
 ---
 
 ## Quick start (Git, Node 20+, FFmpeg already installed)
 
 ```bash
-cd "Conveyer Patrice"
 npm install
 npm run dev
 ```
 
-Open http://localhost:3000 → **Keys & Settings** → paste at least:
-`HEYGEN_API_KEY`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` (and `GOOGLE_API_KEY` for sharper visual matching, `PEXELS_API_KEY` / `PIXABAY_API_KEY` for real footage, `LABS69_API_KEY` for AI b-roll) → Save.
+Open http://localhost:3000 → **Settings** → paste at least:
+`HEYGEN_API_KEY`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `KIE_API_KEY`
+(plus `GOOGLE_API_KEY` for sharper visual matching, and `PEXELS_API_KEY` / `PIXABAY_API_KEY` for real footage) → Save.
 
 Then:
-1. **Avatar library** → create an avatar from a reference photo, wait for it to say **Ready**.
-2. **New video** → paste your script, pick the avatar, choose AI / real / mix, set the pacing → **Create video**.
+1. **Avatars** → create an avatar from a photo or a description, wait for **Ready**.
+2. *(optional)* **Channels** → create a channel with your style + visual prompt.
+3. **Create a video** → paste your script, pick the avatar, choose AI / real / mix, set the pacing → **Create the video**.
 
-Live logs stream on the run page; the finished MP4 appears there when done.
+Live logs stream on the run page; the finished MP4 appears there (and on the **Jobs** page) when done.
+
+> 💡 Most users should follow the friendly **[step-by-step guide](./docs/GUIDE-EN.md)** instead of this quick start.
 
 ---
 
@@ -47,11 +52,11 @@ Live logs stream on the run page; the finished MP4 appears there when done.
 - **ElevenLabs** — full-script voiceover + word timings (`/with-timestamps`)
 - **HeyGen** — avatar creation (talking photo / photo-avatar group, optional Avatar IV) + talking-head rendering driven by the ElevenLabs audio
 - **Pexels / Pixabay / Openverse / Wikimedia** (+ optional yt-dlp YouTube) — real footage & stills
-- **xAI Grok via 69labs** — AI b-roll; **Gemini** — per-beat visual queries
+- **kie.ai** (nano-banana images / Veo video) or **xAI Grok via 69labs** — AI b-roll; **Gemini** — per-beat visual queries
 - **FFmpeg** — Ken Burns on stills, beat compositing, final mux
-- **better-sqlite3** — local DB at `~/.conveyer-patrice/patrice.db`
+- **better-sqlite3** — a local SQLite database in your home folder
 
-See **[docs/PATRICE-DESIGN.md](./docs/PATRICE-DESIGN.md)** for the full architecture and the confirmed external-API details, and **CLAUDE.md** for a developer map.
+See **[docs/DESIGN.md](./docs/DESIGN.md)** for the full architecture and the confirmed external-API details, and **CLAUDE.md** for a developer map.
 
 ---
 

@@ -3,10 +3,10 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { getSetting } from "../settings";
 import { log } from "../logger";
-import type { Beat } from "./patrice-plan";
+import type { Beat } from "./studio-plan";
 
 /**
- * Patrice compositor.
+ * Studio compositor.
  *
  * Renders every beat as a SILENT clip of its exact duration, then muxes the one
  * master ElevenLabs voiceover over the whole concatenated timeline:
@@ -119,7 +119,7 @@ function renderBeat(beat: RenderBeat, outPath: string, dim: { w: number; h: numb
   throw new Error(`Beat ${beat.index} has neither a visual nor an avatar clip to render`);
 }
 
-export async function assemblePatriceVideo(
+export async function assembleStudioVideo(
   runId: string,
   voiceoverPath: string,
   beats: RenderBeat[],

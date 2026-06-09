@@ -1,6 +1,6 @@
-# Conveyer Patrice — design & API notes
+# Faceless Video Generator — design & API notes
 
-Conveyer Patrice is a fork of **Conveyer Grok – Bullnet 2.0**. It turns a pasted
+Faceless Video Generator is a fork of **Conveyer Grok – Bullnet 2.0**. It turns a pasted
 script into an **avatar-fronted documentary YouTube video**:
 
 1. The operator pastes a script and picks a saved **avatar** (an ultra-realistic
@@ -19,7 +19,7 @@ This is the **goal**: reproduce the style of the reference video
 `https://www.youtube.com/watch?v=dg6C7p6ASig` (ultra-realistic, recurring
 presenter, real internet footage).
 
-> The base "avatar mode" only *accepted a finished HeyGen MP4*. Patrice's flow
+> The base "avatar mode" only *accepted a finished HeyGen MP4*. The new flow
 > **creates the avatar and generates the talking-head itself** — that's the new
 > work, plus the avatar library, the broader real-footage search, Ken Burns on
 > stills, and the script→ElevenLabs→HeyGen orchestration.
@@ -115,7 +115,7 @@ Pre-upscale large to kill zoompan integer-rounding jitter:
 
 ## Reference style — IMPORTANT finding
 
-`dg6C7p6ASig` = **"Elias Yoder" (@EliasYoderAmish)** — a **faceless Amish/frugal-living AI-narration** channel, NOT an on-camera-presenter documentary. So the avatar appears only **occasionally** (matches Patrice: "occasionally in the narration"). Recommended defaults to match the style:
+`dg6C7p6ASig` = **"Elias Yoder" (@EliasYoderAmish)** — a **faceless Amish/frugal-living AI-narration** channel, NOT an on-camera-presenter documentary. So the avatar appears only **occasionally** (matches the brief: "occasionally in the narration"). Recommended defaults to match the style:
 - avatar on screen ≈ **15%** of beats (intro + sparse anchors); rest is full b-roll/split.
 - real : AI b-roll ≈ **80 : 20**.
 - **~4.5 s per visual** (3 s on hooks, up to 6 s on demos).
@@ -124,7 +124,7 @@ Pre-upscale large to kill zoompan integer-rounding jitter:
 
 ---
 
-## Conveyer Patrice pipeline (new — `patrice-pipeline.ts`)
+## Faceless Video Generator pipeline (new — `studio-pipeline.ts`)
 
 ```
 script + chosen avatar + visual mode (ai|real|mix) + seconds-per-visual + avatar %  ->
@@ -142,9 +142,9 @@ beat's audio slice — cheaper than rendering the avatar over the whole script.
 
 ---
 
-## UI direction (Patrice mockup — "Faceless Video Generator", French)
+## UI direction (operator's mockup — "Faceless Video Generator", French)
 
-Per Patrice's mockup, the UI is a French top-nav app: **Créer une vidéo /
+Per the operator's mockup, the UI is a French top-nav app: **Créer une vidéo /
 Avatars / Chaînes / Jobs / Paramètres** (`_topnav.tsx`, replacing the sidebar).
 - **Créer une vidéo** (`/`) — script + chaîne + avatar + mode visuel + intervalle.
 - **Avatars** (`/avatars`) — create from a reference photo **OR a text description**
@@ -172,13 +172,13 @@ The legacy English pages (`/runs`, `/library`, `/prompts`, `/settings`, `/advanc
   `data.response.resultUrls[0]`. Auth `Authorization: Bearer KIE_API_KEY`.
 - AI b-roll: `KIE_AI_MEDIA=image` → nano-banana + Ken Burns (cheap, default);
   `=video` → Veo (more realistic — likely how the reference avoids the "stock look"
-  Patrice flagged). 69labs/Grok remains the alternative engine.
+  the operator flagged). 69labs/Grok remains the alternative engine.
 - Text→image avatar reuses nano-banana (`generateAvatarImage`) inside `ingestAvatar`.
 
 Channel `ai_style` ("Style images IA") threads into the AI prompt via the run
 config (`aiStyle`) → `acquireVisual(..., { aiStyle })`.
 
-> Patrice feedback: stock (Pexels/Pixabay) looks "too obvious / not realistic".
+> Operator feedback: stock (Pexels/Pixabay) looks "too obvious / not realistic".
 > Lean on Veo (kie.ai) for realistic AI + the non-stock real sources (Openverse,
 > Wikimedia, YouTube via yt-dlp) for authentic footage; keep Pexels/Pixabay as
 > fallback, not primary, when authenticity matters.

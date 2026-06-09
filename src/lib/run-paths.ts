@@ -9,7 +9,7 @@ import db from "./db";
  * folder) doesn't see lock-prone files.
  */
 export const DATA_DIR =
-  process.env.CONVEYER_PATRICE_DATA_DIR ?? path.join(os.homedir(), ".conveyer-patrice");
+  process.env.FACELESS_STUDIO_DATA_DIR ?? path.join(os.homedir(), ".faceless-studio");
 
 /**
  * Root for run output folders (audio, images, animations, clips, final.mp4).

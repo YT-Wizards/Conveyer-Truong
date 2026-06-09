@@ -1,12 +1,12 @@
 #!/bin/bash
-# Conveyer Patrice — one-time installer (macOS / Linux)
+# Faceless Video Generator — one-time installer (macOS / Linux)
 # Double-click this file in Finder to install npm dependencies.
 
 cd "$(dirname "$0")"
 
 echo ""
 echo "============================================"
-echo "  Conveyer Patrice — installation"
+echo "  Faceless Video Generator — installation"
 echo "============================================"
 echo ""
 
