@@ -283,7 +283,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   FOOTAGE_SOURCES: "pexels,pixabay,openverse,wikimedia",
   PIXABAY_API_KEY: "",
   OPENVERSE_TOKEN: "",
-  AVATAR_BACKGROUND: "#101418",
+  AVATAR_BACKGROUND: "",
   VISUAL_CONCURRENCY: "3",
   AVATAR_CONCURRENCY: "2",
   YT_DLP_ENABLED: "",

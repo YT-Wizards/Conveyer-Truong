@@ -8,15 +8,15 @@ import type { Beat } from "./studio-plan";
 /**
  * Studio compositor.
  *
- * Renders every beat as a SILENT clip of its exact duration, then muxes the one
- * master ElevenLabs voiceover over the whole concatenated timeline:
- *   "avatar" → the HeyGen talking-head clip for this beat, full-screen
- *   "split"  → HeyGen avatar on the left half + the beat's visual on the right
- *   "broll"  → the beat's visual full-screen (looped/trimmed to the beat)
- * Each avatar/split beat carries its OWN HeyGen clip (generated from that beat's
- * audio slice — cheaper than rendering the avatar over the whole script and
- * showing only a fraction). All beat clips share identical encode params so the
- * final concat is a stream copy. Hard cuts (matches the reference style).
+ * Renders every beat WITH its own audio, then concatenates them (hard cuts):
+ *   "avatar" → the HeyGen talking-head clip + its OWN audio (perfect lip-sync)
+ *   "split"  → HeyGen avatar (left, drives length+audio) + the beat's visual (right)
+ *   "broll"  → the beat's visual full-screen + the master voiceover slice for it
+ * Avatar/split beats reuse the HeyGen clip's own audio so the lips never drift
+ * from a separately-overlaid track. Each avatar clip is generated from that
+ * beat's audio slice (cheap — only the ~15% of beats that show the avatar). All
+ * beats share identical encode params, so the final concat is a stream copy and
+ * the concatenated audio is the full narration in order.
  */
 
 export interface RenderBeat extends Beat {
@@ -44,14 +44,18 @@ function runFfmpeg(args: string[]): void {
   }
 }
 
-function encodeArgs(fps: number): string[] {
+/** Video + audio encode params (identical across beats → concat with -c copy). */
+function encodeAV(fps: number): string[] {
   return [
     "-r", String(fps),
     "-c:v", "libx264",
     "-preset", "veryfast",
     "-crf", "21",
     "-pix_fmt", "yuv420p",
-    "-an",
+    "-c:a", "aac",
+    "-b:a", "192k",
+    "-ar", "44100",
+    "-ac", "2",
     "-movflags", "+faststart",
     "-y",
   ];
@@ -64,54 +68,68 @@ export function sliceAudio(voiceoverPath: string, startMs: number, endMs: number
   runFfmpeg(["-ss", ss, "-t", t, "-i", voiceoverPath, "-c:a", "libmp3lame", "-b:a", "192k", "-y", outPath]);
 }
 
-/** Render one SILENT beat clip to outPath. */
-function renderBeat(beat: RenderBeat, outPath: string, dim: { w: number; h: number; fps: number }): void {
+/**
+ * Render one beat clip (WITH audio) to outPath.
+ *  - avatar/split: use the HeyGen clip's OWN audio so the lips match perfectly
+ *    (HeyGen may add a short lead-in; its own audio carries the same offset, so
+ *    overlaying the master track separately would drift). Length = the clip.
+ *  - broll: full-screen visual + the master voiceover slice [startMs,endMs].
+ * Every beat carries an aac track → concatenated audio = the full narration.
+ */
+function renderBeat(
+  beat: RenderBeat,
+  voiceoverPath: string,
+  outPath: string,
+  dim: { w: number; h: number; fps: number }
+): void {
   const { w, h, fps } = dim;
+  const startSec = (beat.startMs / 1000).toFixed(3);
   const durSec = Math.max(0.2, (beat.endMs - beat.startMs) / 1000).toFixed(3);
   const fit = `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=${fps}`;
 
-  // Full-screen avatar.
+  // Full-screen avatar — HeyGen clip video + its own lip-synced audio.
   if (beat.layout === "avatar" && beat.avatarClipPath) {
     runFfmpeg([
       "-i", beat.avatarClipPath,
-      "-vf", fit, "-map", "0:v:0", "-t", durSec,
-      ...encodeArgs(fps), outPath,
+      "-vf", fit, "-map", "0:v:0", "-map", "0:a:0",
+      ...encodeAV(fps), outPath,
     ]);
     return;
   }
 
-  // Split: avatar left half + visual right half.
+  // Split: avatar left half (drives length + audio) + visual right half.
   if (beat.layout === "split" && beat.avatarClipPath && beat.visualPath) {
     const halfW = Math.round(w / 2);
     runFfmpeg([
       "-i", beat.avatarClipPath,
-      "-stream_loop", "-1", "-t", durSec, "-i", beat.visualPath,
+      "-stream_loop", "-1", "-i", beat.visualPath,
       "-filter_complex",
       `[0:v]scale=${halfW}:${h}:force_original_aspect_ratio=increase,crop=${halfW}:${h},setsar=1,fps=${fps}[l];` +
         `[1:v]scale=${halfW}:${h}:force_original_aspect_ratio=increase,crop=${halfW}:${h},setsar=1,fps=${fps}[r];` +
         `[l][r]hstack=inputs=2[v]`,
-      "-map", "[v]", "-t", durSec,
-      ...encodeArgs(fps), outPath,
+      "-map", "[v]", "-map", "0:a:0", "-shortest",
+      ...encodeAV(fps), outPath,
     ]);
     return;
   }
 
-  // Full-screen B-roll (also the fallback for an avatar/split beat missing inputs).
+  // Full-screen B-roll + the master voiceover slice for this beat.
   if (beat.visualPath) {
     runFfmpeg([
       "-stream_loop", "-1", "-t", durSec, "-i", beat.visualPath,
-      "-vf", fit, "-map", "0:v:0", "-t", durSec,
-      ...encodeArgs(fps), outPath,
+      "-ss", startSec, "-t", durSec, "-i", voiceoverPath,
+      "-vf", fit, "-map", "0:v:0", "-map", "1:a:0", "-t", durSec,
+      ...encodeAV(fps), outPath,
     ]);
     return;
   }
 
-  // Last resort: a full-screen avatar clip if that's all we have.
+  // Last resort: a full-screen avatar clip with its own audio.
   if (beat.avatarClipPath) {
     runFfmpeg([
       "-i", beat.avatarClipPath,
-      "-vf", fit, "-map", "0:v:0", "-t", durSec,
-      ...encodeArgs(fps), outPath,
+      "-vf", fit, "-map", "0:v:0", "-map", "0:a:0",
+      ...encodeAV(fps), outPath,
     ]);
     return;
   }
@@ -135,7 +153,7 @@ export async function assembleStudioVideo(
   for (const beat of beats) {
     const clip = path.join(beatsDir, `beat_${String(clipPaths.length).padStart(4, "0")}.mp4`);
     try {
-      renderBeat(beat, clip, dim);
+      renderBeat(beat, voiceoverPath, clip, dim);
       clipPaths.push(clip);
     } catch (e) {
       log(runId, "warn", `Beat ${beat.index} (${beat.layout}) render failed: ${(e as Error).message.slice(0, 150)} — skipped`, {
@@ -145,30 +163,16 @@ export async function assembleStudioVideo(
   }
   if (clipPaths.length === 0) throw new Error("No beats rendered — cannot assemble");
 
-  // Concat silent beats (identical params → stream copy).
+  // Concat the beats (each already carries its own aac audio → identical params,
+  // safe stream copy). The concatenated audio is the full narration in order.
   const listFile = path.join(beatsDir, "concat.txt");
   fs.writeFileSync(
     listFile,
     clipPaths.map((p) => `file '${p.replace(/\\/g, "/").replace(/'/g, "'\\''")}'`).join("\n"),
     "utf-8"
   );
-  const silentPath = path.join(outDir, "silent.mp4");
-  runFfmpeg(["-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", "-movflags", "+faststart", "-y", silentPath]);
-
-  // Mux the master voiceover over the whole timeline.
   const finalPath = path.join(outDir, "final.mp4");
-  runFfmpeg([
-    "-i", silentPath,
-    "-i", voiceoverPath,
-    "-map", "0:v:0", "-map", "1:a:0",
-    "-c:v", "copy",
-    "-c:a", "aac", "-b:a", "192k",
-    "-shortest", "-movflags", "+faststart", "-y", finalPath,
-  ]);
-
-  try {
-    fs.unlinkSync(silentPath);
-  } catch {}
+  runFfmpeg(["-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", "-movflags", "+faststart", "-y", finalPath]);
 
   log(runId, "success", `Final video: ${finalPath}`, { stage: "assemble" });
   return finalPath;

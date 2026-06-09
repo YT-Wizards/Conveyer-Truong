@@ -78,14 +78,18 @@ export async function generateAvatarClip(
   const asset = await uploadAsset(fs.readFileSync(audioPath), "audio/mpeg");
   const audioAssetId = asset.id;
 
+  // Only force a background colour when one is explicitly configured. Otherwise
+  // omit it so the avatar keeps its OWN photo background (a flat colour makes the
+  // avatar look like a floating head — the "no background" issue).
+  const bgColor = (opts.background ?? getSetting("AVATAR_BACKGROUND") ?? "").trim();
+  const videoInput: Record<string, unknown> = {
+    character: buildCharacter(avatar),
+    voice: { type: "audio", audio_asset_id: audioAssetId },
+  };
+  if (bgColor) videoInput.background = { type: "color", value: bgColor };
+
   const body = {
-    video_inputs: [
-      {
-        character: buildCharacter(avatar),
-        voice: { type: "audio", audio_asset_id: audioAssetId },
-        background: { type: "color", value: opts.background || getSetting("AVATAR_BACKGROUND") || "#101418" },
-      },
-    ],
+    video_inputs: [videoInput],
     dimension: dimension(opts.resolution),
     test: false,
     title: opts.title || `Avatar ${runId.slice(0, 8)}`,
