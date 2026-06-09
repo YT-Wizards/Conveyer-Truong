@@ -69,6 +69,23 @@ export function sliceAudio(voiceoverPath: string, startMs: number, endMs: number
 }
 
 /**
+ * Detect a clip's non-black content rectangle ("w:h:x:y") via cropdetect, so we
+ * can strip the black pillarbox bars HeyGen adds around a portrait talking-photo
+ * (otherwise the avatar shows as a phone-style 9:16 strip inside the 16:9 frame).
+ * Returns null when nothing meaningful is detected.
+ */
+function contentCrop(clipPath: string): string | null {
+  const r = spawnSync(
+    ffmpegBin(),
+    ["-ss", "0.5", "-i", clipPath, "-vf", "cropdetect=24:2:0", "-frames:v", "60", "-an", "-f", "null", "-"],
+    { stdio: "pipe", encoding: "utf8" }
+  );
+  const out = (r.stderr ?? "").toString();
+  const m = [...out.matchAll(/crop=(\d+:\d+:\d+:\d+)/g)];
+  return m.length ? m[m.length - 1][1] : null;
+}
+
+/**
  * Render one beat clip (WITH audio) to outPath.
  *  - avatar/split: use the HeyGen clip's OWN audio so the lips match perfectly
  *    (HeyGen may add a short lead-in; its own audio carries the same offset, so
@@ -87,11 +104,15 @@ function renderBeat(
   const durSec = Math.max(0.2, (beat.endMs - beat.startMs) / 1000).toFixed(3);
   const fit = `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=${fps}`;
 
+  // Strip HeyGen's pillarbox bars from the avatar clip so it fills the frame.
+  const avCrop = beat.avatarClipPath ? contentCrop(beat.avatarClipPath) : null;
+  const avPre = avCrop ? `crop=${avCrop},` : "";
+
   // Full-screen avatar — HeyGen clip video + its own lip-synced audio.
   if (beat.layout === "avatar" && beat.avatarClipPath) {
     runFfmpeg([
       "-i", beat.avatarClipPath,
-      "-vf", fit, "-map", "0:v:0", "-map", "0:a:0",
+      "-vf", avPre + fit, "-map", "0:v:0", "-map", "0:a:0",
       ...encodeAV(fps), outPath,
     ]);
     return;
@@ -104,7 +125,7 @@ function renderBeat(
       "-i", beat.avatarClipPath,
       "-stream_loop", "-1", "-i", beat.visualPath,
       "-filter_complex",
-      `[0:v]scale=${halfW}:${h}:force_original_aspect_ratio=increase,crop=${halfW}:${h},setsar=1,fps=${fps}[l];` +
+      `[0:v]${avPre}scale=${halfW}:${h}:force_original_aspect_ratio=increase,crop=${halfW}:${h},setsar=1,fps=${fps}[l];` +
         `[1:v]scale=${halfW}:${h}:force_original_aspect_ratio=increase,crop=${halfW}:${h},setsar=1,fps=${fps}[r];` +
         `[l][r]hstack=inputs=2[v]`,
       "-map", "[v]", "-map", "0:a:0", "-shortest",
@@ -128,7 +149,7 @@ function renderBeat(
   if (beat.avatarClipPath) {
     runFfmpeg([
       "-i", beat.avatarClipPath,
-      "-vf", fit, "-map", "0:v:0", "-map", "0:a:0",
+      "-vf", avPre + fit, "-map", "0:v:0", "-map", "0:a:0",
       ...encodeAV(fps), outPath,
     ]);
     return;

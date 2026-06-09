@@ -385,7 +385,9 @@ async function acquireAi(
 ): Promise<VisualResult> {
   const provider = (getSetting("AI_PROVIDER") || "kie").toLowerCase();
   const style = (aiStyle ?? getSetting("AI_IMAGE_STYLE")) || "";
-  const prompt = [beat.visualQuery || beat.text, style].filter(Boolean).join(", ");
+  // Suppress baked-in captions/labels that nano-banana/Veo tend to render.
+  const noText = "no text, no captions, no subtitles, no words, no letters, no watermark, no logo";
+  const prompt = [beat.visualQuery || beat.text, style, noText].filter(Boolean).join(", ");
   const aspect = aiAspect(resolution);
 
   if (provider === "kie") {

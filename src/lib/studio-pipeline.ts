@@ -151,10 +151,10 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
             const res = await limitVisual(() => acquireVisual(runId, beat, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format }));
             visualPath = res.path;
           } catch (e) {
-            log(runId, "warn", `Beat ${beat.index} visual failed (${(e as Error).message.slice(0, 120)}) — placeholder`, {
+            log(runId, "warn", `Beat ${beat.index} visual failed (${(e as Error).message.slice(0, 120)}) — will reuse a neighbour`, {
               stage: "visual",
             });
-            visualPath = placeholder(brollDir, beat, cfg.format);
+            visualPath = null; // filled from the nearest good visual after all beats resolve
           }
         }
 
@@ -179,7 +179,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
                 const res = await limitVisual(() => acquireVisual(runId, { ...beat, source: beat.source }, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format }));
                 visualPath = res.path;
               } catch {
-                visualPath = placeholder(brollDir, beat, cfg.format);
+                visualPath = null; // filled from the nearest good visual after all beats resolve
               }
             }
             beat.layout = "broll";
@@ -190,6 +190,29 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
       })
     );
     checkCancelled(runId);
+
+    // 3b. No black screens: any non-avatar beat whose visual failed reuses the
+    // NEAREST beat that has a visual (carry-over) instead of a dark placeholder.
+    const goodIdx = renderBeats.map((b, i) => (b.visualPath ? i : -1)).filter((i) => i >= 0);
+    let reused = 0;
+    for (let i = 0; i < renderBeats.length; i++) {
+      const b = renderBeats[i];
+      if (b.layout === "avatar" || b.visualPath) continue; // avatar-only beats need no visual
+      let best: string | null = null;
+      let bestDist = Infinity;
+      for (const gi of goodIdx) {
+        const d = Math.abs(gi - i);
+        if (d < bestDist) {
+          bestDist = d;
+          best = renderBeats[gi].visualPath;
+        }
+      }
+      b.visualPath = best ?? placeholder(brollDir, b, cfg.format); // placeholder only if nothing else exists
+      if (best) reused++;
+    }
+    if (reused > 0) {
+      log(runId, "info", `${reused} beat(s) reused a neighbouring visual (no black screens)`, { stage: "visual" });
+    }
 
     // 4. Composite over the master voiceover.
     const finalPath = await assembleStudioVideo(runId, voiceover.filePath, renderBeats, runDir, cfg.format);
