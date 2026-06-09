@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { useT } from "./_i18n";
 
 interface AvatarLite {
   id: number;
@@ -23,6 +24,7 @@ type VisualMode = "ai" | "real" | "mix";
 
 export default function CreerVideoPage() {
   const router = useRouter();
+  const tr = useT();
   const [title, setTitle] = useState("");
   const [script, setScript] = useState("");
   const [avatars, setAvatars] = useState<AvatarLite[]>([]);
@@ -51,7 +53,6 @@ export default function CreerVideoPage() {
       .catch(() => {});
   }, []);
 
-  // Selecting a channel prefills its defaults.
   function applyChannel(id: number | null) {
     setChannelId(id);
     const ch = channels.find((c) => c.id === id);
@@ -85,7 +86,7 @@ export default function CreerVideoPage() {
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) {
-        alert(`Impossible de démarrer la vidéo :\n\n${j.error || r.statusText}`);
+        alert(`${tr("Impossible de démarrer la vidéo", "Couldn't start the video")} :\n\n${j.error || r.statusText}`);
         return;
       }
       router.push(`/runs/${j.id}`);
@@ -106,84 +107,88 @@ export default function CreerVideoPage() {
 
   return (
     <div>
-      <h1>Créer une vidéo</h1>
+      <h1>{tr("Créer une vidéo", "Create a video")}</h1>
       <p className="muted" style={{ marginBottom: 18, fontSize: 14, lineHeight: 1.6 }}>
-        Collez un script, choisissez un avatar récurrent et la source des visuels — ElevenLabs narre,
-        HeyGen anime l&apos;avatar, et le reste est illustré par du vrai footage ou des images IA.
+        {tr(
+          "Collez un script, choisissez un avatar récurrent et la source des visuels — ElevenLabs narre, HeyGen anime l'avatar, et le reste est illustré par du vrai footage ou des images IA.",
+          "Paste a script, pick a recurring avatar and the visual source — ElevenLabs narrates, HeyGen animates the avatar, and the rest is illustrated with real footage or AI images."
+        )}
       </p>
 
       <div className="card" style={{ display: "grid", gap: 18 }}>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
           <div>
-            <label className="label">Titre (optionnel)</label>
-            <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="ex : Le secret amish oublié" />
+            <label className="label">{tr("Titre (optionnel)", "Title (optional)")}</label>
+            <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={tr("ex : Le secret amish oublié", "e.g. The forgotten Amish secret")} />
           </div>
           <div>
-            <label className="label">Chaîne</label>
+            <label className="label">{tr("Chaîne", "Channel")}</label>
             <select className="input" value={channelId ?? ""} onChange={(e) => applyChannel(e.target.value === "" ? null : Number(e.target.value))}>
-              <option value="">Aucune — réglages manuels</option>
+              <option value="">{tr("Aucune — réglages manuels", "None — manual settings")}</option>
               {channels.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
         </div>
 
         <div>
-          <label className="label">Script</label>
+          <label className="label">{tr("Script", "Script")}</label>
           <textarea className="input" value={script} onChange={(e) => setScript(e.target.value)}
-            placeholder="Collez ici le script complet de la narration…" rows={9}
+            placeholder={tr("Collez ici le script complet de la narration…", "Paste the full narration script here…")} rows={9}
             style={{ resize: "vertical", lineHeight: 1.55, fontFamily: "inherit" }} />
           <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
-            {wordCount} mots · ≈ {Math.max(1, Math.round(wordCount / 150))} min de narration
+            {wordCount} {tr("mots", "words")} · ≈ {Math.max(1, Math.round(wordCount / 150))} {tr("min de narration", "min of narration")}
           </div>
         </div>
 
         <div>
-          <label className="label">Avatar</label>
+          <label className="label">{tr("Avatar", "Avatar")}</label>
           <select className="input" value={avatarId ?? ""} onChange={(e) => setAvatarId(e.target.value === "" ? null : Number(e.target.value))}>
-            <option value="">Aucun — sans visage (b-roll uniquement)</option>
+            <option value="">{tr("Aucun — sans visage (b-roll uniquement)", "None — faceless (b-roll only)")}</option>
             {readyAvatars.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
           </select>
           <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
-            {preparing.length > 0 && `${preparing.length} avatar(s) en préparation · `}
-            <Link href="/avatars">Créer ou gérer les avatars →</Link>
+            {preparing.length > 0 && `${preparing.length} ${tr("avatar(s) en préparation", "avatar(s) preparing")} · `}
+            <Link href="/avatars">{tr("Créer ou gérer les avatars →", "Create or manage avatars →")}</Link>
           </div>
         </div>
 
         <div>
-          <label className="label">Mode visuel</label>
+          <label className="label">{tr("Mode visuel", "Visual mode")}</label>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
-            {seg("ai", "Images IA", "B-roll généré (nano-banana / Veo)")}
-            {seg("real", "Vrai footage", "Vidéos & images réelles d'internet")}
-            {seg("mix", "Mix", "Mélange réel + IA")}
+            {seg("ai", tr("Images IA", "AI images"), tr("B-roll généré (nano-banana / Veo)", "Generated b-roll (nano-banana / Veo)"))}
+            {seg("real", tr("Vrai footage", "Real footage"), tr("Vidéos & images réelles d'internet", "Real videos & images from the internet"))}
+            {seg("mix", tr("Mix", "Mix"), tr("Mélange réel + IA", "Blend real + AI"))}
           </div>
         </div>
 
         {visualMode === "mix" && (
           <div>
-            <label className="label">Équilibre réel / IA — {realPercent}% réel / {100 - realPercent}% IA</label>
+            <label className="label">
+              {tr("Équilibre réel / IA", "Real / AI balance")} — {realPercent}% {tr("réel", "real")} / {100 - realPercent}% {tr("IA", "AI")}
+            </label>
             <input type="range" min={0} max={100} step={5} value={realPercent} onChange={(e) => setRealPercent(Number(e.target.value))} style={{ width: "100%" }} />
           </div>
         )}
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
           <div>
-            <label className="label">Intervalle par visuel (s)</label>
+            <label className="label">{tr("Intervalle par visuel (s)", "Seconds per visual")}</label>
             <input className="input" type="number" min={1.5} max={15} step={0.5} value={secondsPerVisual}
               onChange={(e) => { const n = Number(e.target.value); if (e.target.value !== "" && Number.isFinite(n)) setSecondsPerVisual(n); }} />
           </div>
           <div>
-            <label className="label">Avatar à l&apos;écran — {avatarPercent}% des plans</label>
+            <label className="label">{tr("Avatar à l'écran", "Avatar on screen")} — {avatarPercent}% {tr("des plans", "of beats")}</label>
             <input type="range" min={0} max={60} step={5} value={avatarPercent} disabled={avatarId == null}
               onChange={(e) => setAvatarPercent(Number(e.target.value))} style={{ width: "100%", opacity: avatarId == null ? 0.4 : 1 }} />
             <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
-              {avatarId == null ? "Choisissez un avatar pour activer." : "Fréquence d'apparition de l'avatar."}
+              {avatarId == null ? tr("Choisissez un avatar pour activer.", "Pick an avatar to enable.") : tr("Fréquence d'apparition de l'avatar.", "How often the avatar appears.")}
             </div>
           </div>
         </div>
 
         <div>
           <button className="btn" onClick={start} disabled={busy || !script.trim()}>
-            {busy ? "Démarrage…" : "Créer la vidéo"}
+            {busy ? tr("Démarrage…", "Starting…") : tr("Créer la vidéo", "Create the video")}
           </button>
         </div>
       </div>

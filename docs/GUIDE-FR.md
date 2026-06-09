@@ -4,7 +4,9 @@
 > Vous collez un script, l'app fabrique une vidéo YouTube complète : une voix
 > (ElevenLabs), un présentateur-avatar récurrent (HeyGen) qui apparaît de temps
 > en temps, et des images/vidéos réelles ou générées par IA pour illustrer le
-> propos. Tout tourne **sur votre ordinateur**.
+> propos. Tout tourne **sur votre ordinateur**. (English version: [GUIDE-EN.md](./GUIDE-EN.md).)
+>
+> 💡 L'interface est bilingue : utilisez le bouton **FR / EN** (en haut à droite).
 
 ---
 

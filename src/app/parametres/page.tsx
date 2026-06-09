@@ -1,11 +1,13 @@
 "use client";
 import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
+import { useT } from "../_i18n";
 
 type Settings = Record<string, string>;
 interface Voice { voice_id: string; name: string }
 
 export default function ParametresPage() {
+  const tr = useT();
   const [s, setS] = useState<Settings>({});
   const [dirty, setDirty] = useState<Settings>({});
   const [saving, setSaving] = useState(false);
@@ -21,7 +23,7 @@ export default function ParametresPage() {
       const j = await r.json();
       if (j && typeof j === "object" && !Array.isArray(j) && !("error" in j)) setS(j as Settings);
     } catch {
-      /* keep current values; don't blank out the form on a transient failure */
+      /* keep current values */
     }
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -32,15 +34,11 @@ export default function ParametresPage() {
   async function save() {
     setSaving(true);
     try {
-      const r = await fetch("/api/settings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(dirty),
-      });
-      if (!r.ok) { const j = await r.json().catch(() => ({})); alert(`Erreur : ${j.error || r.statusText}`); return; }
+      const r = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(dirty) });
+      if (!r.ok) { const j = await r.json().catch(() => ({})); alert(`${tr("Erreur", "Error")} : ${j.error || r.statusText}`); return; }
       setDirty({});
       await load();
-      setSavedAt(new Date().toLocaleTimeString("fr-FR"));
+      setSavedAt(new Date().toLocaleTimeString());
     } finally { setSaving(false); }
   }
 
@@ -49,15 +47,15 @@ export default function ParametresPage() {
     try {
       const r = await fetch(`/api/voices/${which === "el" ? "elevenlabs" : "heygen"}`);
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) { alert(`Impossible de charger les voix : ${j.error || r.statusText}`); return; }
+      if (!r.ok) { alert(`${tr("Impossible de charger les voix", "Couldn't load voices")} : ${j.error || r.statusText}`); return; }
       if (which === "el") setElVoices(j.voices ?? []); else setHgVoices(j.voices ?? []);
     } finally { setLoadingVoices(null); }
   }
 
-  const field = (label: string, key: string, placeholder = "") => (
+  const field = (label: string, key: string) => (
     <div>
       <label className="label">{label}</label>
-      <input className="input" value={val(key)} onChange={(e) => set(key, e.target.value)} placeholder={placeholder} />
+      <input className="input" value={val(key)} onChange={(e) => set(key, e.target.value)} />
     </div>
   );
 
@@ -67,12 +65,12 @@ export default function ParametresPage() {
       <div style={{ display: "flex", gap: 8 }}>
         <input className="input" style={{ flex: 1 }} value={val(key)} onChange={(e) => set(key, e.target.value)} placeholder="voice_id" />
         <button className="btn btn-ghost" style={{ fontSize: 12.5, whiteSpace: "nowrap" }} disabled={loadingVoices === which} onClick={() => loadVoices(which)}>
-          {loadingVoices === which ? "…" : "Charger les voix"}
+          {loadingVoices === which ? "…" : tr("Charger les voix", "Load voices")}
         </button>
       </div>
       {voices && voices.length > 0 && (
         <select className="input" style={{ marginTop: 8 }} value="" onChange={(e) => e.target.value && set(key, e.target.value)}>
-          <option value="">— choisir une voix ({voices.length}) —</option>
+          <option value="">{tr(`— choisir une voix (${voices.length}) —`, `— pick a voice (${voices.length}) —`)}</option>
           {voices.map((v) => <option key={v.voice_id} value={v.voice_id}>{v.name}</option>)}
         </select>
       )}
@@ -81,54 +79,58 @@ export default function ParametresPage() {
 
   return (
     <div>
-      <h1>Paramètres — Clés API</h1>
+      <h1>{tr("Paramètres — Clés API", "Settings — API keys")}</h1>
       <p className="muted" style={{ marginBottom: 18, fontSize: 14 }}>
-        Stockées localement (SQLite). Réutilisées automatiquement. Les clés masquées (•••) restent inchangées si vous n&apos;y touchez pas.
+        {tr(
+          "Stockées localement (SQLite). Réutilisées automatiquement. Les clés masquées (•••) restent inchangées si vous n'y touchez pas.",
+          "Stored locally (SQLite). Reused automatically. Masked keys (•••) stay unchanged if you don't touch them."
+        )}
       </p>
 
       <div className="card" style={{ display: "grid", gap: 16 }}>
-        {field("ElevenLabs — API key", "ELEVENLABS_API_KEY")}
-        {voicePicker("ElevenLabs — voice_id (narration)", "ELEVENLABS_VOICE_ID", "el", elVoices)}
-        {field("kie.ai — API key (nano-banana / Veo)", "KIE_API_KEY")}
-        {field("HeyGen — API key", "HEYGEN_API_KEY")}
-        {voicePicker("HeyGen — voice_id (voix de l'avatar)", "HEYGEN_VOICE_ID", "hg", hgVoices)}
+        {field(tr("ElevenLabs — clé API", "ElevenLabs — API key"), "ELEVENLABS_API_KEY")}
+        {voicePicker(tr("ElevenLabs — voice_id (narration)", "ElevenLabs — voice_id (narration)"), "ELEVENLABS_VOICE_ID", "el", elVoices)}
+        {field(tr("kie.ai — clé API (nano-banana / Veo)", "kie.ai — API key (nano-banana / Veo)"), "KIE_API_KEY")}
+        {field(tr("HeyGen — clé API", "HeyGen — API key"), "HEYGEN_API_KEY")}
+        {voicePicker(tr("HeyGen — voice_id (voix de l'avatar)", "HeyGen — voice_id (avatar voice)"), "HEYGEN_VOICE_ID", "hg", hgVoices)}
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
-          {field("Pexels — API key (optionnel)", "PEXELS_API_KEY")}
-          {field("Pixabay — API key (optionnel)", "PIXABAY_API_KEY")}
+          {field(tr("Pexels — clé API (optionnel)", "Pexels — API key (optional)"), "PEXELS_API_KEY")}
+          {field(tr("Pixabay — clé API (optionnel)", "Pixabay — API key (optional)"), "PIXABAY_API_KEY")}
         </div>
 
         <div style={{ borderTop: "1px solid var(--border)", paddingTop: 14, display: "grid", gap: 16 }}>
-          <div className="faint" style={{ fontSize: 12, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em" }}>Avancé</div>
+          <div className="faint" style={{ fontSize: 12, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em" }}>{tr("Avancé", "Advanced")}</div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
             <div>
-              <label className="label">Provider IA</label>
+              <label className="label">{tr("Provider IA", "AI provider")}</label>
               <select className="input" value={val("AI_PROVIDER") || "kie"} onChange={(e) => set("AI_PROVIDER", e.target.value)}>
                 <option value="kie">kie.ai (nano-banana / Veo)</option>
                 <option value="69labs">69labs (Grok)</option>
               </select>
             </div>
             <div>
-              <label className="label">Média IA (kie.ai)</label>
+              <label className="label">{tr("Média IA (kie.ai)", "AI media (kie.ai)")}</label>
               <select className="input" value={val("KIE_AI_MEDIA") || "image"} onChange={(e) => set("KIE_AI_MEDIA", e.target.value)}>
-                <option value="image">Images (nano-banana + zoom)</option>
-                <option value="video">Vidéo (Veo, + réaliste, + cher)</option>
+                <option value="image">{tr("Images (nano-banana + zoom)", "Images (nano-banana + zoom)")}</option>
+                <option value="video">{tr("Vidéo (Veo, + réaliste, + cher)", "Video (Veo, more realistic, pricier)")}</option>
               </select>
             </div>
           </div>
-          {field("Google Gemini — API key (requêtes visuelles)", "GOOGLE_API_KEY")}
-          {field("69labs — API key (si provider 69labs)", "LABS69_API_KEY")}
-          {field("Style images IA par défaut", "AI_IMAGE_STYLE")}
+          {field(tr("Google Gemini — clé API (requêtes visuelles)", "Google Gemini — API key (visual queries)"), "GOOGLE_API_KEY")}
+          {field(tr("69labs — clé API (si provider 69labs)", "69labs — API key (if provider is 69labs)"), "LABS69_API_KEY")}
+          {field(tr("Style images IA par défaut", "Default AI image style"), "AI_IMAGE_STYLE")}
           <div className="faint" style={{ fontSize: 12 }}>
-            Sources de footage réel & options avancées : <Link href="/settings">réglages complets →</Link>
+            {tr("Sources de footage réel & options avancées :", "Real footage sources & advanced options:")}{" "}
+            <Link href="/settings">{tr("réglages complets →", "full settings →")}</Link>
           </div>
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <button className="btn" onClick={save} disabled={saving || Object.keys(dirty).length === 0}>
-            {saving ? "Enregistrement…" : "Enregistrer"}
+            {saving ? tr("Enregistrement…", "Saving…") : tr("Enregistrer", "Save")}
           </button>
-          {savedAt && <span className="faint" style={{ fontSize: 12.5 }}>Enregistré à {savedAt}</span>}
+          {savedAt && <span className="faint" style={{ fontSize: 12.5 }}>{tr("Enregistré à", "Saved at")} {savedAt}</span>}
         </div>
       </div>
     </div>

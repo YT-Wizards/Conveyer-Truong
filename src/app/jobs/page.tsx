@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
+import { useT } from "../_i18n";
 
 interface Run {
   id: string;
@@ -14,7 +15,7 @@ interface Run {
 function modeOf(cfg: string | null): string | null {
   if (!cfg) return null;
   try {
-    const j = JSON.parse(cfg) as { visualMode?: string; mode?: string };
+    const j = JSON.parse(cfg) as { visualMode?: string };
     return j.visualMode ?? null;
   } catch {
     return null;
@@ -30,6 +31,7 @@ const BADGE: Record<string, { color: string; bg: string }> = {
 };
 
 export default function JobsPage() {
+  const tr = useT();
   const [runs, setRuns] = useState<Run[]>([]);
   const load = useCallback(async () => {
     try {
@@ -49,11 +51,11 @@ export default function JobsPage() {
 
   return (
     <div>
-      <h1>Jobs</h1>
-      <p className="muted" style={{ marginBottom: 18, fontSize: 14 }}>Historique des rendus.</p>
+      <h1>{tr("Jobs", "Jobs")}</h1>
+      <p className="muted" style={{ marginBottom: 18, fontSize: 14 }}>{tr("Historique des rendus.", "Render history.")}</p>
 
       {runs.length === 0 ? (
-        <p className="faint" style={{ fontSize: 13.5 }}>Aucun rendu pour l&apos;instant.</p>
+        <p className="faint" style={{ fontSize: 13.5 }}>{tr("Aucun rendu pour l'instant.", "No renders yet.")}</p>
       ) : (
         <div className="card" style={{ display: "grid", gap: 2, padding: 8 }}>
           {runs.map((r) => {
@@ -72,7 +74,7 @@ export default function JobsPage() {
                   {r.status === "done" && (
                     <a href={`/api/runs/${r.id}/file?p=final.mp4&download=1`} style={{ fontSize: 13 }}>⬇ mp4</a>
                   )}
-                  <Link href={`/runs/${r.id}`} style={{ fontSize: 13 }}>Suivre</Link>
+                  <Link href={`/runs/${r.id}`} style={{ fontSize: 13 }}>{tr("Suivre", "Follow")}</Link>
                 </div>
               </div>
             );

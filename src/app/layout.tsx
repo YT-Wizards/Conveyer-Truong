@@ -1,6 +1,7 @@
 import "./globals.css";
 import type { ReactNode } from "react";
 import { TopNav } from "./_topnav";
+import { LangProvider } from "./_i18n";
 
 export const metadata = {
   title: "Conveyer Patrice",
@@ -17,14 +18,16 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="en">
       <body>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
-        <div style={{ display: "flex", flexDirection: "column", minHeight: "100vh" }}>
-          <TopNav />
-          <main style={{ flex: 1, minWidth: 0, display: "flex", justifyContent: "center" }}>
-            <div style={{ width: "100%", maxWidth: 1000, padding: "30px 28px 80px" }}>
-              {children}
-            </div>
-          </main>
-        </div>
+        <LangProvider>
+          <div style={{ display: "flex", flexDirection: "column", minHeight: "100vh" }}>
+            <TopNav />
+            <main style={{ flex: 1, minWidth: 0, display: "flex", justifyContent: "center" }}>
+              <div style={{ width: "100%", maxWidth: 1000, padding: "30px 28px 80px" }}>
+                {children}
+              </div>
+            </main>
+          </div>
+        </LangProvider>
       </body>
     </html>
   );
