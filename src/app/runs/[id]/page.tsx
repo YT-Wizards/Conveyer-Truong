@@ -52,15 +52,6 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
   const tail = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const es = new EventSource(`/api/runs/${id}/logs`);
-    es.addEventListener("log", (ev) => {
-      const e = JSON.parse((ev as MessageEvent).data) as LogEntry;
-      setLogs((prev) => [...prev, e]);
-    });
-    return () => es.close();
-  }, [id]);
-
-  useEffect(() => {
     let alive = true;
     async function tick() {
       const [runR, assetsR, driveR] = await Promise.all([
@@ -70,6 +61,7 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
       ]);
       if (!alive) return;
       setRun(runR.run as Run);
+      setLogs(Array.isArray(runR.logs) ? (runR.logs as LogEntry[]) : []);
       setAssets(assetsR as AssetsResponse);
       setDrive(driveR as DriveStatus | null);
     }
@@ -153,6 +145,21 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
     } finally {
       setResuming(false);
     }
+  }
+
+  function downloadLogs() {
+    const body = logs
+      .map((l) => `${l.ts}  [${l.stage ?? "-"}]  ${l.level.toUpperCase()}  ${l.message}`)
+      .join("\n");
+    const header = `Faceless Video Generator — run ${id}\nstatus: ${run?.status ?? "?"}\ngenerated: ${new Date().toISOString()}\n\n`;
+    const blob = new Blob([header + body], { type: "text/plain" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `logs-${id.slice(0, 8)}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(a.href);
   }
 
   const fileUrl = (p: string, dl = false) =>
@@ -325,13 +332,25 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
       <div className="card" style={{ marginBottom: 14, padding: 0, overflow: "hidden" }}>
         <div
           style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 12,
             fontWeight: 650,
             fontSize: 13,
-            padding: "12px 16px",
+            padding: "9px 16px",
             borderBottom: "1px solid var(--border)",
           }}
         >
-          Live logs
+          <span>Logs</span>
+          <button
+            className="btn-secondary btn-sm"
+            onClick={downloadLogs}
+            disabled={logs.length === 0}
+            title="Download these logs as a text file to share for debugging"
+          >
+            ⬇ Download logs
+          </button>
         </div>
         <div
           className="mono"
