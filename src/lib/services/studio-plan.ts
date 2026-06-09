@@ -128,6 +128,25 @@ async function planVisualQueries(
   return out;
 }
 
+// When Gemini is unavailable, we must NOT feed the raw narration sentence as the
+// visual query — image models (nano-banana/Veo) render it as on-screen text, and
+// stock search treats a whole sentence poorly. Reduce it to a few keywords.
+const STOPWORDS = new Set(
+  ("the a an and or but of to in on for with by at from as is are was were be been being this that these those it its " +
+    "you your we our they their he she his her will would can could should what why how when where who whom about into " +
+    "over under then than so just most more very really there here i me my do does did have has had not no yes if then " +
+    "this video understand end").split(/\s+/)
+);
+function keywordsFrom(text: string): string {
+  const words = text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  const kept = words.filter((w) => w.length > 2 && !STOPWORDS.has(w));
+  return (kept.length ? kept : words).slice(0, 8).join(" ");
+}
+
 /** Evenly-spread `count` indices across `total` (always includes 0 if count>0). */
 function spread(total: number, count: number): Set<number> {
   const picks = new Set<number>();
@@ -176,7 +195,7 @@ export async function planBeats(
   const beats: Beat[] = base.map((b) => {
     let layout: BeatLayout = "broll";
     if (avatarSet.has(b.index)) layout = b.index === 0 ? "avatar" : "split";
-    const visualQuery = layout === "avatar" ? "" : queries.get(b.index) || b.text.trim();
+    const visualQuery = layout === "avatar" ? "" : queries.get(b.index) || keywordsFrom(b.text);
     return { ...b, layout, visualQuery, source: "ai" };
   });
 
