@@ -1,0 +1,79 @@
+# Conveyer Patrice
+
+**A local studio for avatar-fronted documentary YouTube videos — powered by a HeyGen avatar, ElevenLabs voiceover, and real internet footage or AI b-roll.**
+
+Paste a script. Pick a recurring **avatar** (created once from a single reference photo and memorized with a name). ElevenLabs narrates the whole script, HeyGen brings your avatar to life lip-synced to that narration, and the rest of the screen is filled with **real footage / photos sourced from across the internet** or **AI-generated b-roll** — your choice (AI / real / mix). Still images get a gradual Ken Burns zoom. Everything is stitched into one MP4 ready for YouTube.
+
+Everything runs locally through a simple web interface.
+
+---
+
+## What makes it Patrice
+
+- **Avatar library** — upload a reference photo, give it a name, and reuse that ultra-realistic presenter across every video. The avatar appears *occasionally* during the narration (full-screen or sharing the screen with a visual) — you set how often.
+- **Your voice, your script** — ElevenLabs narrates the exact script you paste (with word-level timing, so visuals cut to the words).
+- **Real or AI visuals** — pull real clips/stills from Pexels, Pixabay, Openverse and Wikimedia (free, licensed), optionally YouTube, or generate AI b-roll — or mix them.
+- **Adjustable pacing** — set how many seconds each image/clip stays on screen.
+- **Low cost** — the avatar is rendered only for the beats where it appears, and licensed footage is free.
+
+---
+
+## Quick start (Git, Node 20+, FFmpeg already installed)
+
+```bash
+cd "Conveyer Patrice"
+npm install
+npm run dev
+```
+
+Open http://localhost:3000 → **Keys & Settings** → paste at least:
+`HEYGEN_API_KEY`, `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` (and `GOOGLE_API_KEY` for sharper visual matching, `PEXELS_API_KEY` / `PIXABAY_API_KEY` for real footage, `LABS69_API_KEY` for AI b-roll) → Save.
+
+Then:
+1. **Avatar library** → create an avatar from a reference photo, wait for it to say **Ready**.
+2. **New video** → paste your script, pick the avatar, choose AI / real / mix, set the pacing → **Create video**.
+
+Live logs stream on the run page; the finished MP4 appears there when done.
+
+---
+
+## Stack
+
+- **Next.js 16** (Turbopack) + **React 19** + **TypeScript** + **Tailwind 4**
+- **ElevenLabs** — full-script voiceover + word timings (`/with-timestamps`)
+- **HeyGen** — avatar creation (talking photo / photo-avatar group, optional Avatar IV) + talking-head rendering driven by the ElevenLabs audio
+- **Pexels / Pixabay / Openverse / Wikimedia** (+ optional yt-dlp YouTube) — real footage & stills
+- **xAI Grok via 69labs** — AI b-roll; **Gemini** — per-beat visual queries
+- **FFmpeg** — Ken Burns on stills, beat compositing, final mux
+- **better-sqlite3** — local DB at `~/.conveyer-patrice/patrice.db`
+
+See **[docs/PATRICE-DESIGN.md](./docs/PATRICE-DESIGN.md)** for the full architecture and the confirmed external-API details, and **CLAUDE.md** for a developer map.
+
+---
+
+## How it works under the hood
+
+```
+script
+  │  ElevenLabs → voiceover.mp3 + word timings
+  ▼
+beats (~N seconds each)  ── Gemini → a visual query per beat
+  │
+  ├─ avatar beats (~15%) → HeyGen renders the avatar for that beat's audio slice
+  └─ b-roll beats        → real footage / stills (Ken Burns) or AI clip
+  │
+  ▼
+FFmpeg composites every beat over the one voiceover → final.mp4
+```
+
+---
+
+## A note on YouTube footage
+
+The default footage sources (Pexels, Pixabay, Openverse, Wikimedia) are free for commercial use. The optional **YouTube** source (via yt-dlp) is **off by default**: most YouTube content is copyrighted and downloading it may violate YouTube's Terms. Only enable it for footage you own, that is licensed to you, that is public-domain/Creative-Commons, or that qualifies as fair use — you are responsible for what you publish.
+
+---
+
+## License
+
+MIT — see [LICENSE](./LICENSE).

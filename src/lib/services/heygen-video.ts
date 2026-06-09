@@ -1,0 +1,165 @@
+import fs from "node:fs";
+import { log } from "../logger";
+import { getSetting } from "../settings";
+import { checkCancelled } from "../cancellation";
+import { uploadAsset, heygenPost, heygenGet } from "./heygen-client";
+
+/**
+ * HeyGen talking-head video generation, driven by OUR ElevenLabs voiceover.
+ *
+ * Flow (docs/PATRICE-DESIGN.md):
+ *  1. Upload the voiceover MP3 as a HeyGen audio asset → audio_asset_id.
+ *  2. POST /v2/video/generate with the avatar character + voice.type "audio".
+ *  3. Poll /v1/video_status.get until completed → time-limited video_url.
+ *  4. Download the MP4 to disk immediately (the URL expires).
+ */
+
+export interface AvatarHandle {
+  /** "talking_photo" → talking_photo_id; "photo_avatar_group"/"avatar" → avatar_id. */
+  engine: "talking_photo" | "photo_avatar_group";
+  heygenId: string;
+  imageKey?: string | null;
+  useAvatarIv?: boolean;
+  motionPrompt?: string | null;
+}
+
+interface GenerateResp {
+  error?: unknown;
+  data?: { video_id?: string };
+  message?: string;
+}
+interface StatusResp {
+  code?: number;
+  data?: {
+    id?: string;
+    status?: string;
+    video_url?: string | null;
+    error?: { code?: number; message?: string; detail?: string } | string | null;
+    duration?: number | null;
+  };
+  message?: string;
+}
+
+function dimension(resolution?: string): { width: number; height: number } {
+  const res = resolution || getSetting("VIDEO_RESOLUTION") || "1920x1080";
+  const m = res.match(/^(\d+)\s*[x×]\s*(\d+)$/i);
+  if (m) return { width: Number(m[1]), height: Number(m[2]) };
+  return { width: 1920, height: 1080 };
+}
+
+function buildCharacter(avatar: AvatarHandle): Record<string, unknown> {
+  if (avatar.engine === "talking_photo") {
+    const c: Record<string, unknown> = {
+      type: "talking_photo",
+      talking_photo_id: avatar.heygenId,
+      scale: 1.0,
+      talking_photo_style: "square",
+    };
+    if (avatar.useAvatarIv) c.use_avatar_iv_model = true;
+    return c;
+  }
+  return { type: "avatar", avatar_id: avatar.heygenId, avatar_style: "normal" };
+}
+
+/**
+ * Generate one HeyGen talking-head clip for `avatar`, lip-synced to the MP3 at
+ * `audioPath`, and download it to `outPath`. Returns outPath.
+ */
+export async function generateAvatarClip(
+  runId: string,
+  avatar: AvatarHandle,
+  audioPath: string,
+  outPath: string,
+  opts: { background?: string; title?: string; resolution?: string } = {}
+): Promise<string> {
+  if (!fs.existsSync(audioPath)) throw new Error(`Voiceover not found for HeyGen: ${audioPath}`);
+
+  log(runId, "info", `Uploading voiceover to HeyGen (audio asset)`, { stage: "avatar_video" });
+  const asset = await uploadAsset(fs.readFileSync(audioPath), "audio/mpeg");
+  const audioAssetId = asset.id;
+
+  const body = {
+    video_inputs: [
+      {
+        character: buildCharacter(avatar),
+        voice: { type: "audio", audio_asset_id: audioAssetId },
+        background: { type: "color", value: opts.background || getSetting("AVATAR_BACKGROUND") || "#101418" },
+      },
+    ],
+    dimension: dimension(opts.resolution),
+    test: false,
+    title: opts.title || `Patrice avatar ${runId.slice(0, 8)}`,
+  };
+
+  const videoId = await createWithRetry(runId, body);
+  log(runId, "info", `HeyGen video queued (${videoId.slice(0, 10)}…) — waiting for render`, {
+    stage: "avatar_video",
+  });
+
+  const url = await pollVideo(runId, videoId);
+  log(runId, "info", `HeyGen render complete — downloading MP4`, { stage: "avatar_video" });
+  await download(url, outPath);
+  log(runId, "success", `Avatar video saved`, { stage: "avatar_video", data: { videoId } });
+  return outPath;
+}
+
+/**
+ * A freshly uploaded talking photo can be briefly unavailable (moderation).
+ * Retry the generate call a few times if HeyGen reports a not-ready/processing
+ * style error before giving up.
+ */
+async function createWithRetry(runId: string, body: unknown): Promise<string> {
+  const MAX = 4;
+  let lastErr = "";
+  for (let attempt = 1; attempt <= MAX; attempt++) {
+    try {
+      const resp = await heygenPost<GenerateResp>("/v2/video/generate", body);
+      const videoId = resp.data?.video_id;
+      if (!videoId) throw new Error(`No video_id: ${JSON.stringify(resp).slice(0, 200)}`);
+      return videoId;
+    } catch (e) {
+      lastErr = e instanceof Error ? e.message : String(e);
+      const retryable = /not ready|processing|moderation|try again|in progress|400/i.test(lastErr);
+      if (attempt < MAX && retryable) {
+        const wait = 15000 * attempt;
+        log(runId, "warn", `HeyGen generate attempt ${attempt}/${MAX} failed (${lastErr.slice(0, 120)}) — retry in ${wait / 1000}s`, {
+          stage: "avatar_video",
+        });
+        await new Promise((r) => setTimeout(r, wait));
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw new Error(`HeyGen generate failed after ${MAX} attempts: ${lastErr}`);
+}
+
+async function pollVideo(runId: string, videoId: string): Promise<string> {
+  const DEADLINE = Date.now() + 20 * 60 * 1000; // 20 min ceiling
+  let delay = 8000;
+  while (Date.now() < DEADLINE) {
+    checkCancelled(runId);
+    await new Promise((r) => setTimeout(r, delay));
+    delay = Math.min(delay + 2000, 20000);
+    const st = await heygenGet<StatusResp>(
+      `/v1/video_status.get?video_id=${encodeURIComponent(videoId)}`
+    );
+    const status = st.data?.status;
+    if (status === "completed" && st.data?.video_url) return st.data.video_url;
+    if (status === "failed") {
+      const err = st.data?.error;
+      const detail = typeof err === "string" ? err : err?.message || JSON.stringify(err);
+      throw new Error(`HeyGen render failed: ${detail}`);
+    }
+    log(runId, "debug", `HeyGen status: ${status ?? "?"}`, { stage: "avatar_video" });
+  }
+  throw new Error("HeyGen render timed out (20 min)");
+}
+
+async function download(url: string, outPath: string): Promise<void> {
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`Download HeyGen video ${resp.status}`);
+  const buf = Buffer.from(await resp.arrayBuffer());
+  if (buf.byteLength === 0) throw new Error("HeyGen video download was empty");
+  fs.writeFileSync(outPath, buf);
+}
