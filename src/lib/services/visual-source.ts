@@ -477,7 +477,10 @@ async function acquireAi(
   const style = (aiStyle ?? getSetting("AI_IMAGE_STYLE")) || "";
   // Suppress baked-in captions/labels that nano-banana/Veo tend to render.
   const noText = "no text, no captions, no subtitles, no words, no letters, no watermark, no logo";
-  const prompt = [beat.visualQuery || beat.text, style, noText].filter(Boolean).join(", ");
+  // Prefer the rich Gemini-written generation prompt for this beat; fall back to
+  // the short stock query (raw narration only as a last resort — models tend to
+  // render it as on-screen text).
+  const prompt = [beat.aiPrompt || beat.visualQuery || beat.text, style, noText].filter(Boolean).join(", ");
   const aspect = aiAspect(resolution);
 
   if (provider === "kie") {

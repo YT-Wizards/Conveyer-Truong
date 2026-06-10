@@ -91,6 +91,8 @@ export const SETTING_KEYS = [
   "ELEVENLABS_VOICE_ID",       // ElevenLabs narration voice_id (the script voiceover)
   "ELEVENLABS_MODEL",          // eleven_multilingual_v2 (default) | eleven_flash_v2_5
   "SECONDS_PER_VISUAL",        // seconds each image/clip stays on screen (default 4.5)
+  "BEAT_MIN_SEC",              // shortest beat/scene (s): sentence ends earlier than this merge into the next beat (default 3)
+  "BEAT_MAX_SEC",              // hard cap on a beat/scene (s): mid-sentence cut only here (default 10)
   "AVATAR_FREQUENCY_PERCENT",  // 0–100, % of beats where the avatar appears (default 15)
   "REAL_RATIO_PERCENT",        // 0–100, % of b-roll from real footage vs AI (default 80). Used for "mix" mode.
   "VISUAL_MODE",               // ai | real | mix — default visual source for new videos (default mix)
@@ -278,6 +280,8 @@ export const DEFAULTS: Record<SettingKey, string> = {
   ELEVENLABS_VOICE_ID: "",
   ELEVENLABS_MODEL: "eleven_multilingual_v2",
   SECONDS_PER_VISUAL: "4.5",
+  BEAT_MIN_SEC: "3",
+  BEAT_MAX_SEC: "10",
   AVATAR_FREQUENCY_PERCENT: "15",
   REAL_RATIO_PERCENT: "80",
   VISUAL_MODE: "mix",

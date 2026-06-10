@@ -31,16 +31,35 @@ export interface Beat {
   layout: BeatLayout;
   /** Concrete search/generation query for the B-roll. "" when layout = avatar. */
   visualQuery: string;
+  /** Rich Gemini-written prompt for AI generation (falls back to visualQuery). */
+  aiPrompt?: string;
   /** Which visual engine fills the B-roll. Ignored when layout = avatar. */
   source: "real" | "ai";
 }
 
 const SENTENCE_END = /[.!?]["')\]]?$/;
+const CLAUSE_BREAK = /[,;:—–]["')\]]?$/;
 
-/** Fold words into beats of ~targetSec, breaking preferentially at sentence ends. */
-export function buildBeats(words: WordTiming[], targetSec: number): Omit<Beat, "layout" | "visualQuery" | "source">[] {
+/**
+ * Fold words into beats of ~targetSec, breaking at natural pauses.
+ *
+ * Beats vary between minSec and maxSec (defaults 3–10 s, settings
+ * BEAT_MIN_SEC / BEAT_MAX_SEC) instead of all hitting the hard cap:
+ *  - a sentence end closes the beat once it's past ~max(min, 55% of target);
+ *  - a clause break (comma, colon…) closes it once it's ~15% past target —
+ *    long sentences used to ride to the cap, making every beat the same length;
+ *  - maxSec is the hard cap (mid-sentence cut as a last resort).
+ */
+export function buildBeats(
+  words: WordTiming[],
+  targetSec: number,
+  minSec = 3,
+  maxSec = 10
+): Omit<Beat, "layout" | "visualQuery" | "source">[] {
   const target = Math.max(1.5, targetSec) * 1000;
-  const hardMax = target * 1.7;
+  const minMs = Math.max(1000, Math.min(minSec, targetSec) * 1000);
+  const maxMs = Math.max(target * 1.15, maxSec * 1000);
+  const sentenceFloor = Math.max(minMs, target * 0.55);
   const beats: Omit<Beat, "layout" | "visualQuery" | "source">[] = [];
   let cur: WordTiming[] = [];
   let startMs = words[0]?.startMs ?? 0;
@@ -60,8 +79,11 @@ export function buildBeats(words: WordTiming[], targetSec: number): Omit<Beat, "
     if (cur.length === 0) startMs = w.startMs;
     cur.push(w);
     const dur = w.endMs - startMs;
-    const atSentenceEnd = SENTENCE_END.test(w.word);
-    if ((dur >= target && atSentenceEnd) || dur >= hardMax) {
+    if (
+      (SENTENCE_END.test(w.word) && dur >= sentenceFloor) ||
+      (CLAUSE_BREAK.test(w.word) && dur >= target * 1.15) ||
+      dur >= maxMs
+    ) {
       flush();
     }
   }
@@ -72,6 +94,14 @@ export function buildBeats(words: WordTiming[], targetSec: number): Omit<Beat, "
 interface GeminiQuery {
   index: number;
   visual_query?: string;
+  ai_prompt?: string;
+}
+
+export interface PlannedVisual {
+  /** Short concrete stock-search query (3–9 words). */
+  query: string;
+  /** Rich 30–60 word generation prompt for AI beats (nano-banana / Veo). */
+  aiPrompt?: string;
 }
 
 /**
@@ -81,17 +111,18 @@ interface GeminiQuery {
  * around it, so a channel only edits the creative guidance, never the contract.
  */
 export const DEFAULT_VISUAL_GUIDANCE =
-  "You are sourcing B-roll for a documentary-style narration. For EACH numbered line below, " +
-  "give a SHORT 3-8 word visual search query of CONCRETE nouns/places/actions that best illustrates it " +
-  "(what a viewer should see on screen). Avoid abstract words; prefer searchable, real-world imagery.";
+  "You are sourcing B-roll for a documentary-style narration. Choose what a viewer should see on screen " +
+  "for each line: concrete nouns, places and actions — searchable, real-world imagery, never abstract concepts. " +
+  "Always depict what the line actually says; any style preference only shapes the look, not the subject.";
 
-/** Ask Gemini for a concrete visual search query per beat. Best-effort. */
+/** Ask Gemini for a concrete visual search query (+ AI prompt) per beat. Best-effort. */
 async function planVisualQueries(
   beats: { index: number; text: string }[],
   runId: string,
-  guidance?: string
-): Promise<Map<number, string>> {
-  const out = new Map<number, string>();
+  guidance?: string,
+  scriptContext?: string
+): Promise<Map<number, PlannedVisual>> {
+  const out = new Map<number, PlannedVisual>();
   const apiKey = getSetting("GOOGLE_API_KEY");
   if (!apiKey) {
     log(runId, "warn", "GOOGLE_API_KEY not set — using beat text as the visual query", { stage: "plan" });
@@ -99,10 +130,19 @@ async function planVisualQueries(
   }
   const model = getSetting("SCENE_SPLIT_MODEL") || "gemini-flash-latest";
   const numbered = beats.map((b) => `[${b.index}] ${b.text}`).join("\n");
+  // The contract below is FIXED scaffolding (not editable by the channel prompt):
+  // the literal-content rule prevents a style-heavy channel prompt from steering
+  // every beat to the same scenery regardless of what the narration says.
   const prompt =
     `${(guidance && guidance.trim()) || DEFAULT_VISUAL_GUIDANCE}\n\n` +
-    `${numbered}\n\n` +
-    `Return STRICTLY a JSON array, one object per line IN ORDER: {"index": <int>, "visual_query": "<string>"}. No markdown.`;
+    (scriptContext ? `Overall video context (use it to keep visuals coherent): "${scriptContext}"\n\n` : "") +
+    `Narration lines:\n${numbered}\n\n` +
+    `For EACH line return BOTH:\n` +
+    `- "visual_query": 3-9 words of concrete nouns/actions that LITERALLY depict what this line says. ` +
+    `Style/region guidance above only flavors HOW it looks — it must never replace WHAT the line is about.\n` +
+    `- "ai_prompt": a 30-60 word cinematic image-generation prompt for the same line (subject, setting, composition, ` +
+    `lighting, camera movement feel), consistent with the overall context and style, photorealistic, and with NO on-screen text.\n\n` +
+    `Return STRICTLY a JSON array, one object per line IN ORDER: {"index": <int>, "visual_query": "<string>", "ai_prompt": "<string>"}. No markdown.`;
   // Gemini under load returns 503 ("high demand") — retry with backoff, then
   // once on a fallback model, before giving up to the keyword fallback. A failed
   // plan is the single biggest quality killer (raw sentences → bad matches +
@@ -124,7 +164,9 @@ async function planVisualQueries(
       const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
       const arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as GeminiQuery[];
       for (const q of arr) {
-        if (typeof q.index === "number" && q.visual_query) out.set(q.index, q.visual_query.trim());
+        if (typeof q.index === "number" && q.visual_query) {
+          out.set(q.index, { query: q.visual_query.trim(), aiPrompt: q.ai_prompt?.trim() || undefined });
+        }
       }
       return out;
     } catch (e) {
@@ -184,7 +226,9 @@ export async function planBeats(
     visualPrompt?: string;
   }
 ): Promise<Beat[]> {
-  const base = buildBeats(words, opts.secondsPerVisual);
+  const minSec = Math.max(1.5, Number(getSetting("BEAT_MIN_SEC") || "3"));
+  const maxSec = Math.max(minSec + 1, Number(getSetting("BEAT_MAX_SEC") || "10"));
+  const base = buildBeats(words, opts.secondsPerVisual, minSec, maxSec);
   if (base.length === 0) return [];
 
   // 1. Choose avatar beats (only if an avatar is selected for this run).
@@ -195,20 +239,24 @@ export async function planBeats(
     avatarSet.add(0); // always open on the avatar (the hook)
   }
 
-  // 2. Visual queries from Gemini for the non-avatar (and split) beats.
+  // 2. Visual queries from Gemini for the non-avatar (and split) beats, with the
+  // opening of the script as shared context so per-beat choices stay coherent.
+  const scriptContext = words.slice(0, 60).map((w) => w.word).join(" ");
   const visualBeats = base.filter((b) => !avatarSet.has(b.index) || b.index !== 0);
   const queries = await planVisualQueries(
     visualBeats.map((b) => ({ index: b.index, text: b.text })),
     opts.runId,
-    opts.visualPrompt
+    opts.visualPrompt,
+    scriptContext
   );
 
   // 3. Assemble beats with layout.
   const beats: Beat[] = base.map((b) => {
     let layout: BeatLayout = "broll";
     if (avatarSet.has(b.index)) layout = b.index === 0 ? "avatar" : "split";
-    const visualQuery = layout === "avatar" ? "" : queries.get(b.index) || keywordsFrom(b.text);
-    return { ...b, layout, visualQuery, source: "ai" };
+    const planned = queries.get(b.index);
+    const visualQuery = layout === "avatar" ? "" : planned?.query || keywordsFrom(b.text);
+    return { ...b, layout, visualQuery, aiPrompt: planned?.aiPrompt, source: "ai" };
   });
 
   // 4. Assign real vs AI across the visual beats (broll + split), evenly spread.

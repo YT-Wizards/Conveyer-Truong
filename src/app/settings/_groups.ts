@@ -90,8 +90,18 @@ export const ALL_GROUPS: Group[] = [
       },
       {
         key: "SECONDS_PER_VISUAL",
-        desc: "How long each image/clip stays on screen before cutting to the next. 4.5s suits listicle/documentary pacing.",
+        desc: "TARGET length of each scene. Actual scenes vary between BEAT_MIN_SEC and BEAT_MAX_SEC, cutting at sentence/clause pauses.",
         examples: "3 = fast  ·  4.5 = default  ·  6 = slower",
+      },
+      {
+        key: "BEAT_MIN_SEC",
+        desc: "Shortest allowed scene (s). A sentence that ends earlier than this merges into the next scene.",
+        examples: "3 = default",
+      },
+      {
+        key: "BEAT_MAX_SEC",
+        desc: "Hard cap on a scene (s). A long sentence first tries to cut at a comma past the target; only at this cap does it cut mid-sentence.",
+        examples: "10 = default  ·  8 = snappier",
       },
       {
         key: "AVATAR_FREQUENCY_PERCENT",
@@ -100,8 +110,8 @@ export const ALL_GROUPS: Group[] = [
       },
       {
         key: "AVATAR_BACKGROUND",
-        desc: "Background colour HeyGen renders behind the avatar (hex), also used for any placeholder frames.",
-        examples: "#101418 (dark, default)  ·  #FFFFFF (white)",
+        desc: "Background colour HeyGen renders behind the avatar (hex). LEAVE EMPTY (default): a forced colour shows as bars around a portrait photo. The compositor already fills the frame (crop + blurred background).",
+        examples: "empty = no forced background (default)  ·  #FFFFFF (white)",
       },
     ],
   },
