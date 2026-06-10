@@ -11,8 +11,10 @@ interface Avatar {
   error: string | null;
   use_avatar_iv: string | null;
   channel_id: number | null;
+  created_at: string;
 }
 interface Channel { id: number; name: string }
+interface LogLine { id?: number; ts: string; level: string; message: string }
 
 const STATUS_COLOR: Record<Avatar["status"], { color: string; bg: string }> = {
   pending: { color: "#b45309", bg: "rgba(245,158,11,0.14)" },
@@ -32,6 +34,9 @@ export default function AvatarsPage() {
   const [useIv, setUseIv] = useState(true);
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
+  const [logsOpen, setLogsOpen] = useState<number | null>(null);
+  const [logs, setLogs] = useState<LogLine[]>([]);
+  const [now, setNow] = useState(() => Date.now());
   const fileRef = useRef<HTMLInputElement>(null);
 
   const statusLabel = (s: Avatar["status"]) =>
@@ -58,11 +63,51 @@ export default function AvatarsPage() {
       .catch(() => {});
   }, [load]);
 
+  const anyWorking = avatars.some((a) => a.status === "pending" || a.status === "training");
+
   useEffect(() => {
-    if (!avatars.some((a) => a.status === "pending" || a.status === "training")) return;
+    if (!anyWorking) return;
     const t = setInterval(load, 4000);
     return () => clearInterval(t);
-  }, [avatars, load]);
+  }, [anyWorking, load]);
+
+  // Tick a clock while something is ingesting, to drive the "taking longer than
+  // usual" hint without extra fetches.
+  useEffect(() => {
+    if (!anyWorking) return;
+    const t = setInterval(() => setNow(Date.now()), 5000);
+    return () => clearInterval(t);
+  }, [anyWorking]);
+
+  // Refresh the open diagnostics panel alongside the status poll.
+  useEffect(() => {
+    if (logsOpen == null) return;
+    let alive = true;
+    const fetchLogs = () =>
+      fetch(`/api/avatars/${logsOpen}/logs`)
+        .then((r) => (r.ok ? r.json() : { logs: [] }))
+        .then((j) => { if (alive) setLogs(Array.isArray(j.logs) ? j.logs : []); })
+        .catch(() => {});
+    fetchLogs();
+    const t = setInterval(fetchLogs, 4000);
+    return () => { alive = false; clearInterval(t); };
+  }, [logsOpen, avatars]);
+
+  async function retry(id: number) {
+    const r = await fetch(`/api/avatars/${id}/retry`, { method: "POST" });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); alert(j.error || tr("Échec", "Failed")); return; }
+    await load();
+  }
+
+  function elapsedMin(a: Avatar): number {
+    const started = Date.parse(a.created_at.includes("Z") ? a.created_at : a.created_at + "Z");
+    return Number.isFinite(started) ? (now - started) / 60000 : 0;
+  }
+  // Talking Photo should be ready in seconds; trained groups in a few minutes.
+  function isSlow(a: Avatar): boolean {
+    if (a.status !== "pending" && a.status !== "training") return false;
+    return elapsedMin(a) > (a.engine === "photo_avatar_group" ? 6 : 1.5);
+  }
 
   async function create() {
     if (!name.trim() || (!file && !description.trim())) return;
@@ -175,7 +220,29 @@ export default function AvatarsPage() {
                   <span style={{ fontSize: 10.5, fontWeight: 600, color: st.color, background: st.bg, padding: "2px 7px", borderRadius: 999, whiteSpace: "nowrap" }}>{statusLabel(a.status)}</span>
                 </div>
                 {a.status === "error" && a.error && <div style={{ fontSize: 11, color: "#b91c1c", lineHeight: 1.4 }}>{a.error}</div>}
-                <button className="btn btn-ghost" style={{ fontSize: 12, padding: "5px 10px" }} onClick={() => remove(a.id, a.name)}>{tr("Supprimer", "Delete")}</button>
+                {isSlow(a) && (
+                  <div style={{ fontSize: 11, color: "#b45309", lineHeight: 1.4 }}>
+                    {tr("Plus long que d'habitude — voir les logs.", "Taking longer than usual — check the logs.")}
+                  </div>
+                )}
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button className="btn btn-ghost" style={{ fontSize: 11.5, padding: "4px 9px" }}
+                    onClick={() => { setLogsOpen(logsOpen === a.id ? null : a.id); setLogs([]); }}>
+                    {logsOpen === a.id ? tr("Masquer les logs", "Hide logs") : tr("Logs", "Logs")}
+                  </button>
+                  {(a.status === "error" || isSlow(a)) && (
+                    <button className="btn btn-ghost" style={{ fontSize: 11.5, padding: "4px 9px" }} onClick={() => retry(a.id)}>
+                      {tr("Réessayer", "Retry")}
+                    </button>
+                  )}
+                  <button className="btn btn-ghost" style={{ fontSize: 11.5, padding: "4px 9px", marginLeft: "auto" }} onClick={() => remove(a.id, a.name)}>{tr("Supprimer", "Delete")}</button>
+                </div>
+                {logsOpen === a.id && (
+                  <pre style={{ fontSize: 10.5, lineHeight: 1.5, background: "var(--surface-2)", borderRadius: "var(--r-sm)", padding: 8, margin: 0, maxHeight: 180, overflow: "auto", whiteSpace: "pre-wrap" }}>
+                    {logs.length === 0 ? tr("Aucun log pour l'instant…", "No logs yet…")
+                      : logs.map((l) => `${new Date(l.ts).toLocaleTimeString()}  ${l.level.toUpperCase()}  ${l.message}`).join("\n")}
+                  </pre>
+                )}
               </div>
             );
           })}

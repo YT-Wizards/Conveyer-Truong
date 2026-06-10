@@ -3,12 +3,23 @@ import path from "node:path";
 import { getAvatar, updateAvatar } from "../avatars";
 import { DATA_DIR } from "../run-paths";
 import { generateAvatarImage } from "./kie";
+import { log } from "../logger";
+import { APP_VERSION } from "../version";
 import {
   uploadAsset,
   uploadTalkingPhoto,
   heygenPost,
   heygenGet,
 } from "./heygen-client";
+
+/**
+ * Avatar ingest reuses the run-log store under a synthetic run id so the UI can
+ * show a "Diagnostics" panel per avatar (the user otherwise has zero visibility
+ * into why an avatar is stuck). Keep this in sync with the avatars logs route.
+ */
+export function avatarLogId(avatarId: number): string {
+  return `avatar-${avatarId}`;
+}
 
 /**
  * Avatar ingestion — turns a saved avatar row (status "pending") into a usable
@@ -32,20 +43,25 @@ function mimeFromPath(p: string): string {
 export async function ingestAvatar(avatarId: number): Promise<void> {
   const avatar = getAvatar(avatarId);
   if (!avatar) throw new Error(`Avatar ${avatarId} not found`);
+  const lid = avatarLogId(avatarId);
 
+  log(lid, "info", `Avatar ingest started (v${APP_VERSION}) · engine=${avatar.engine} · source=${avatar.ref_image_path ? "uploaded photo" : "text description"}`, { stage: "avatar" });
   try {
     // No uploaded photo but a text description → generate the reference image
     // via kie.ai nano-banana, then proceed as if it had been uploaded.
     let refPath = avatar.ref_image_path;
     if (!refPath || !fs.existsSync(refPath)) {
       if (avatar.description && avatar.description.trim()) {
+        log(lid, "info", "No photo — generating a reference image from the text description (nano-banana)…", { stage: "avatar" });
         const dir = path.join(DATA_DIR, "avatars");
         fs.mkdirSync(dir, { recursive: true });
         const genPath = path.join(dir, `${avatarId}.png`);
         await generateAvatarImage(avatar.description, genPath);
         updateAvatar(avatarId, { ref_image_path: genPath });
         refPath = genPath;
+        log(lid, "success", "Reference image generated", { stage: "avatar" });
       } else {
+        log(lid, "error", "No reference image and no description to generate one from.", { stage: "avatar" });
         updateAvatar(avatarId, {
           status: "error",
           error: "No reference image and no description to generate one from.",
@@ -58,18 +74,22 @@ export async function ingestAvatar(avatarId: number): Promise<void> {
     const mime = mimeFromPath(refPath);
 
     if (avatar.engine === "photo_avatar_group") {
-      await ingestPhotoAvatarGroup(avatarId, avatar.name, bytes, mime);
+      await ingestPhotoAvatarGroup(avatarId, avatar.name, bytes, mime, lid);
     } else {
-      await ingestTalkingPhoto(avatarId, bytes, mime);
+      await ingestTalkingPhoto(avatarId, bytes, mime, lid);
     }
+    log(lid, "success", "Avatar is ready to use.", { stage: "avatar" });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
+    log(lid, "error", `Avatar ingest failed: ${msg.slice(0, 300)}`, { stage: "avatar" });
     updateAvatar(avatarId, { status: "error", error: msg.slice(0, 500) });
   }
 }
 
-async function ingestTalkingPhoto(avatarId: number, bytes: Buffer, mime: string): Promise<void> {
+async function ingestTalkingPhoto(avatarId: number, bytes: Buffer, mime: string, lid: string): Promise<void> {
+  log(lid, "info", `Uploading the photo to HeyGen (Talking Photo, ${(bytes.length / 1024).toFixed(0)} KB)…`, { stage: "avatar" });
   const tp = await uploadTalkingPhoto(bytes, mime);
+  log(lid, "info", "HeyGen accepted the photo (talking_photo_id received)", { stage: "avatar" });
   // Talking photos are usable immediately (subject to a short moderation window,
   // which the first video-generation attempt retries through). Also upload the
   // image as a normal asset so we have an image_key for Avatar IV (av4) if asked.
@@ -98,8 +118,10 @@ async function ingestPhotoAvatarGroup(
   avatarId: number,
   name: string,
   bytes: Buffer,
-  mime: string
+  mime: string,
+  lid: string
 ): Promise<void> {
+  log(lid, "info", "Uploading the photo to HeyGen (Photo Avatar Group)…", { stage: "avatar" });
   const asset = await uploadAsset(bytes, mime);
   const imageKey = asset.image_key;
   if (!imageKey) {
@@ -119,13 +141,15 @@ async function ingestPhotoAvatarGroup(
   updateAvatar(avatarId, { group_id: groupId, image_key: imageKey, status: "training" });
 
   // Kick off training (async on HeyGen's side).
+  log(lid, "info", "Training the avatar look on HeyGen — this can take several minutes…", { stage: "avatar" });
   await heygenPost("/v2/photo_avatar/train", { group_id: groupId });
 
   // Poll the group's looks until at least one is ready (training can take minutes).
   const lookId = await pollFirstReadyLook(groupId);
   if (!lookId) {
-    throw new Error("Photo Avatar Group training did not produce a usable look in time");
+    throw new Error("Photo Avatar Group training did not produce a usable look within 10 minutes. Try again, or use the Talking Photo engine (instant).");
   }
+  log(lid, "info", "Training complete — look is ready", { stage: "avatar" });
   updateAvatar(avatarId, { heygen_id: lookId, status: "ready", error: null });
 }
 

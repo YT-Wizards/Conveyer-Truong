@@ -19,6 +19,30 @@ export function heygenKey(): string {
   return key;
 }
 
+/**
+ * fetch with a hard timeout. Bare fetch() has NO timeout, so a stalled HeyGen
+ * upload/endpoint would hang forever — leaving an avatar stuck on "Preparing…"
+ * with no error and no way to recover. AbortController turns a stall into a
+ * clear, catchable error instead.
+ */
+async function fetchTimeout(url: string, init: RequestInit, ms: number): Promise<Response> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } catch (e) {
+    if (e instanceof Error && e.name === "AbortError") {
+      throw new Error(`HeyGen request timed out after ${Math.round(ms / 1000)}s (${url.replace(API_BASE, "").replace(UPLOAD_BASE, "")}). Check your connection and HeyGen status, then retry.`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+const UPLOAD_TIMEOUT_MS = 90_000;
+const JSON_TIMEOUT_MS = 45_000;
+
 export interface HeygenAsset {
   id: string;
   /** Present for image uploads; required to create a Photo Avatar Group. */
@@ -34,11 +58,11 @@ export interface HeygenAsset {
  *  - image → use `image_key` to create a Photo Avatar Group
  */
 export async function uploadAsset(bytes: Buffer, contentType: string): Promise<HeygenAsset> {
-  const resp = await fetch(`${UPLOAD_BASE}/v1/asset`, {
+  const resp = await fetchTimeout(`${UPLOAD_BASE}/v1/asset`, {
     method: "POST",
     headers: { "X-Api-Key": heygenKey(), "Content-Type": contentType },
     body: new Uint8Array(bytes),
-  });
+  }, UPLOAD_TIMEOUT_MS);
   const text = await resp.text();
   if (!resp.ok) {
     throw new Error(`HeyGen asset upload ${resp.status}: ${text.slice(0, 300)}`);
@@ -67,11 +91,11 @@ export interface TalkingPhoto {
  * moderation delay before it can generate.
  */
 export async function uploadTalkingPhoto(bytes: Buffer, contentType: string): Promise<TalkingPhoto> {
-  const resp = await fetch(`${UPLOAD_BASE}/v1/talking_photo`, {
+  const resp = await fetchTimeout(`${UPLOAD_BASE}/v1/talking_photo`, {
     method: "POST",
     headers: { "X-Api-Key": heygenKey(), "Content-Type": contentType },
     body: new Uint8Array(bytes),
-  });
+  }, UPLOAD_TIMEOUT_MS);
   const text = await resp.text();
   if (!resp.ok) {
     throw new Error(`HeyGen talking_photo upload ${resp.status}: ${text.slice(0, 300)}`);
@@ -90,7 +114,7 @@ export async function uploadTalkingPhoto(bytes: Buffer, contentType: string): Pr
 
 /** Authenticated JSON POST to the HeyGen API base. Returns parsed JSON. */
 export async function heygenPost<T = unknown>(pathName: string, body: unknown): Promise<T> {
-  const resp = await fetch(`${API_BASE}${pathName}`, {
+  const resp = await fetchTimeout(`${API_BASE}${pathName}`, {
     method: "POST",
     headers: {
       "X-Api-Key": heygenKey(),
@@ -98,7 +122,7 @@ export async function heygenPost<T = unknown>(pathName: string, body: unknown): 
       Accept: "application/json",
     },
     body: JSON.stringify(body),
-  });
+  }, JSON_TIMEOUT_MS);
   const text = await resp.text();
   if (!resp.ok) {
     throw new Error(`HeyGen ${pathName} ${resp.status}: ${text.slice(0, 300)}`);
@@ -112,10 +136,10 @@ export async function heygenPost<T = unknown>(pathName: string, body: unknown): 
 
 /** Authenticated GET to the HeyGen API base. Returns parsed JSON. */
 export async function heygenGet<T = unknown>(pathWithQuery: string): Promise<T> {
-  const resp = await fetch(`${API_BASE}${pathWithQuery}`, {
+  const resp = await fetchTimeout(`${API_BASE}${pathWithQuery}`, {
     method: "GET",
     headers: { "X-Api-Key": heygenKey(), Accept: "application/json" },
-  });
+  }, JSON_TIMEOUT_MS);
   const text = await resp.text();
   if (!resp.ok) {
     throw new Error(`HeyGen ${pathWithQuery} ${resp.status}: ${text.slice(0, 300)}`);

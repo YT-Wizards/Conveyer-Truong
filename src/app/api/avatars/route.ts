@@ -5,6 +5,7 @@ import { DATA_DIR } from "@/lib/run-paths";
 import { ensureInit } from "@/lib/init";
 import { listAvatars, createAvatar, getAvatar, updateAvatar, type AvatarEngine } from "@/lib/avatars";
 import { ingestAvatar } from "@/lib/services/heygen-avatar";
+import { getSetting } from "@/lib/settings";
 
 export const runtime = "nodejs";
 
@@ -42,6 +43,24 @@ export async function POST(req: Request) {
 
   const name = String(form.get("name") || "").trim();
   if (!name) return NextResponse.json({ error: "Avatar name is required." }, { status: 400 });
+
+  // Pre-flight: HeyGen is required for any avatar. Without this check a missing
+  // key produced a silent failure deep in the background ingest, which read to
+  // the user as "the button does nothing / it's stuck". Fail loud and early.
+  if (!getSetting("HEYGEN_API_KEY")) {
+    return NextResponse.json(
+      { error: "Add your HeyGen API key in Settings before creating an avatar (Settings → HeyGen — API key)." },
+      { status: 400 }
+    );
+  }
+  // A text-description avatar also needs kie.ai to generate the reference photo.
+  const wantsGenerated = !(form.get("image") instanceof File && (form.get("image") as File).size > 0);
+  if (wantsGenerated && String(form.get("description") || "").trim() && !getSetting("KIE_API_KEY")) {
+    return NextResponse.json(
+      { error: "A text-description avatar needs a kie.ai API key (to generate the photo). Add it in Settings, or upload a reference photo instead." },
+      { status: 400 }
+    );
+  }
 
   const imageVal = form.get("image");
   const hasImage = imageVal instanceof File && imageVal.size > 0;
