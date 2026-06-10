@@ -16,6 +16,7 @@ const insertRun = db.prepare(
 const setPresetSnapshot = db.prepare(
   "UPDATE runs SET preset_id = ?, preset_name = ?, preset_content = ?, preset_animation_motion = ?, preset_image_prompt = ?, preset_voice_id = ? WHERE id = ?"
 );
+const setVoiceSnapshot = db.prepare("UPDATE runs SET preset_voice_id = ? WHERE id = ?");
 const setAvatarSnapshot = db.prepare(
   "UPDATE runs SET avatar_db_id = ?, avatar_engine = ?, avatar_heygen_id = ?, avatar_image_key = ?, avatar_use_iv = ?, avatar_motion_prompt = ? WHERE id = ?"
 );
@@ -118,6 +119,12 @@ export async function POST(req: Request) {
       avatar.motion_prompt,
       id
     );
+  }
+
+  // Per-channel ElevenLabs narration voice — snapshotted onto the run; the
+  // pipeline reads preset_voice_id as the voiceOverride for the voiceover.
+  if (channel?.voice_id) {
+    setVoiceSnapshot.run(channel.voice_id, id);
   }
 
   runStudioPipeline(id, script).catch((e) => {

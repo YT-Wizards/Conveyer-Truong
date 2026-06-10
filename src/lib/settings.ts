@@ -95,6 +95,7 @@ export const SETTING_KEYS = [
   "REAL_RATIO_PERCENT",        // 0–100, % of b-roll from real footage vs AI (default 80). Used for "mix" mode.
   "VISUAL_MODE",               // ai | real | mix — default visual source for new videos (default mix)
   "FOOTAGE_SOURCES",           // CSV priority list: pexels,pixabay,openverse,wikimedia
+  "REAL_MATCH_THRESHOLD",      // 0–100. >0 = Gemini scores how well each stock hit matches the query; hits below the bar are skipped (falls back to AI). 0 = off.
   "PIXABAY_API_KEY",           // Pixabay (images + videos). Free, no attribution.
   "OPENVERSE_TOKEN",           // Optional Openverse bearer token for higher rate limits
   "AVATAR_BACKGROUND",         // HeyGen avatar background color (hex) + placeholder color
@@ -281,6 +282,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   REAL_RATIO_PERCENT: "80",
   VISUAL_MODE: "mix",
   FOOTAGE_SOURCES: "pexels,pixabay,openverse,wikimedia",
+  REAL_MATCH_THRESHOLD: "0",
   PIXABAY_API_KEY: "",
   OPENVERSE_TOKEN: "",
   AVATAR_BACKGROUND: "",
@@ -325,6 +327,23 @@ export function seedDefaults() {
     if (!row) upsertStmt.run(k, v);
   }
   forceVideoOnlyMode();
+  clearStaleAvatarBackground();
+}
+
+/**
+ * One-time migration: early builds seeded AVATAR_BACKGROUND="#101418", which
+ * forced HeyGen to render the avatar on a near-black canvas (the pillarbox
+ * bars). Updating the app doesn't touch existing DB rows, so clear that exact
+ * legacy value once; anything user-chosen is left alone.
+ */
+function clearStaleAvatarBackground() {
+  const flag = getStmt.get("_migration_avatar_bg_clear") as { value: string } | undefined;
+  if (flag?.value === "1") return;
+  const row = getStmt.get("AVATAR_BACKGROUND") as { value: string } | undefined;
+  if (row && row.value.trim().toLowerCase() === "#101418") {
+    upsertStmt.run("AVATAR_BACKGROUND", "");
+  }
+  upsertStmt.run("_migration_avatar_bg_clear", "1");
 }
 
 /**

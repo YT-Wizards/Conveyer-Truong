@@ -169,6 +169,8 @@ tryAddColumn("avatars", "preview_url TEXT");
 tryAddColumn("avatars", "ref_image_path TEXT");
 tryAddColumn("avatars", "channel_id INTEGER");
 tryAddColumn("channels", "visual_prompt TEXT");
+// Per-channel ElevenLabs narration voice (NULL = global ELEVENLABS_VOICE_ID).
+tryAddColumn("channels", "voice_id TEXT");
 
 // Avatar snapshot onto a run — so the pipeline reads a stable avatar even if the
 // library row is edited/deleted later. avatar_db_id is the library id; the

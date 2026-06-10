@@ -136,6 +136,11 @@ export const ALL_GROUPS: Group[] = [
         options: ["landscape", "portrait", "square"],
       },
       {
+        key: "REAL_MATCH_THRESHOLD",
+        desc: "Relevance gate for real footage. When > 0, Gemini scores how well each stock result matches the visual query (0–100); results below the bar are skipped and the beat falls through to the next source or AI generation. Requires GOOGLE_API_KEY. 0 = off.",
+        examples: "0 = off (default)  ·  60 = balanced  ·  75 = strict (more AI fallbacks)",
+      },
+      {
         key: "YT_DLP_ENABLED",
         desc: "⚠️ Allow sourcing footage from YouTube via yt-dlp. OFF by default — YouTube content is copyrighted and downloading may violate YouTube's Terms of Service. Only enable if you own / are licensed for / have fair-use grounds for the footage. You are responsible for what you publish.",
         examples: "empty = off (default)  ·  1 = on (advanced, at your own risk)",

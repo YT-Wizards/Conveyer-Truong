@@ -75,9 +75,12 @@ export function sliceAudio(voiceoverPath: string, startMs: number, endMs: number
  * Returns null when nothing meaningful is detected.
  */
 function contentCrop(clipPath: string): string | null {
+  // limit=48: video is limited-range (black = Y'16), and HeyGen's near-black
+  // backgrounds (e.g. #101418 → Y'≈33) sit ABOVE the cropdetect default of 24,
+  // which silently disabled the crop. 48 catches black and dark-gray bars.
   const r = spawnSync(
     ffmpegBin(),
-    ["-ss", "0.5", "-i", clipPath, "-vf", "cropdetect=24:2:0", "-frames:v", "60", "-an", "-f", "null", "-"],
+    ["-ss", "0.5", "-i", clipPath, "-vf", "cropdetect=48:2:0", "-frames:v", "60", "-an", "-f", "null", "-"],
     { stdio: "pipe", encoding: "utf8" }
   );
   const out = (r.stderr ?? "").toString();
@@ -109,10 +112,19 @@ function renderBeat(
   const avPre = avCrop ? `crop=${avCrop},` : "";
 
   // Full-screen avatar — HeyGen clip video + its own lip-synced audio.
+  // Blur-fill: a portrait talking-photo can never fill 16:9, and zoom-cropping
+  // it would cut the head. Background = the same clip scaled to fill + blurred,
+  // foreground = the clip fitted by height, centered. For an already-16:9 clip
+  // the foreground covers the frame exactly, so this is a no-op visually.
   if (beat.layout === "avatar" && beat.avatarClipPath) {
     runFfmpeg([
       "-i", beat.avatarClipPath,
-      "-vf", avPre + fit, "-map", "0:v:0", "-map", "0:a:0",
+      "-filter_complex",
+      `[0:v]${avPre}split=2[bgs][fgs];` +
+        `[bgs]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},boxblur=32:2,setsar=1[bg];` +
+        `[fgs]scale=${w}:${h}:force_original_aspect_ratio=decrease,setsar=1[fg];` +
+        `[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=${fps}[v]`,
+      "-map", "[v]", "-map", "0:a:0",
       ...encodeAV(fps), outPath,
     ]);
     return;
@@ -145,11 +157,16 @@ function renderBeat(
     return;
   }
 
-  // Last resort: a full-screen avatar clip with its own audio.
+  // Last resort: a full-screen avatar clip with its own audio (blur-fill).
   if (beat.avatarClipPath) {
     runFfmpeg([
       "-i", beat.avatarClipPath,
-      "-vf", avPre + fit, "-map", "0:v:0", "-map", "0:a:0",
+      "-filter_complex",
+      `[0:v]${avPre}split=2[bgs][fgs];` +
+        `[bgs]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},boxblur=32:2,setsar=1[bg];` +
+        `[fgs]scale=${w}:${h}:force_original_aspect_ratio=decrease,setsar=1[fg];` +
+        `[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=${fps}[v]`,
+      "-map", "[v]", "-map", "0:a:0",
       ...encodeAV(fps), outPath,
     ]);
     return;

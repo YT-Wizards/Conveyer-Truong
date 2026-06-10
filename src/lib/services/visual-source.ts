@@ -311,6 +311,72 @@ async function acquireYouTube(
   return null;
 }
 
+/** Human-readable text for a hit (slug from its page URL), for relevance scoring. */
+function hitLabel(h: ProviderHit): string {
+  try {
+    const p = new URL(h.sourceUrl || "").pathname;
+    const slug = p.split("/").filter(Boolean).pop() || "";
+    const words = slug.replace(/\d+/g, " ").replace(/[-_]+/g, " ").trim();
+    if (words.length > 3) return words;
+  } catch {}
+  return h.dedupeId.replace(/^[a-z-]+:/, "").replace(/[-_]+/g, " ");
+}
+
+/**
+ * Relevance gate (REAL_MATCH_THRESHOLD > 0): one Gemini call scores how well
+ * each candidate's title matches the visual query (0–100); hits below the bar
+ * are dropped, so generic stock results fall through to the next source or to
+ * AI generation. Fail-open: returns null (gate off) when disabled, no Gemini
+ * key, or on any error — a run must never fail because of the gate.
+ */
+async function gateByRelevance(
+  runId: string,
+  query: string,
+  hits: ProviderHit[]
+): Promise<ProviderHit[] | null> {
+  const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "0")));
+  if (threshold <= 0 || hits.length === 0) return null;
+  const apiKey = getSetting("GOOGLE_API_KEY");
+  if (!apiKey) return null;
+
+  const candidates = hits.slice(0, 8);
+  const lines = candidates.map((h, i) => `[${i}] ${hitLabel(h)}`).join("\n");
+  const prompt =
+    `Visual query: "${query}"\n\nStock footage candidates (one per line as "[index] title"):\n${lines}\n\n` +
+    `For EACH candidate, score 0-100 how well it visually matches the query (100 = exactly this subject). ` +
+    `Return STRICTLY a JSON array: [{"i": <int>, "score": <int>}]. No markdown.`;
+  try {
+    const model = getSetting("SCENE_SPLIT_MODEL") || "gemini-flash-latest";
+    const r = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 2000, thinkingConfig: { thinkingBudget: 0 } },
+        }),
+      }
+    );
+    if (!r.ok) throw new Error(`Gemini ${r.status}`);
+    const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+    const arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as { i: number; score: number }[];
+    const scores = new Map(arr.map((x) => [Number(x.i), Number(x.score)]));
+    const passing = candidates
+      .map((h, i) => ({ h, score: scores.get(i) ?? 0 }))
+      .filter((x) => x.score >= threshold)
+      .sort((a, b) => b.score - a.score)
+      .map((x) => x.h);
+    log(runId, "debug", `Relevance gate: ${passing.length}/${candidates.length} hits >= ${threshold} for "${query}"`, {
+      stage: "visual",
+    });
+    return passing;
+  } catch {
+    return null; // fail-open
+  }
+}
+
 /** Produce an mp4 for a real-footage beat using one configured provider. */
 async function acquireReal(
   runId: string,
@@ -345,7 +411,18 @@ async function acquireReal(
       continue;
     }
     const fresh = hits.filter((h) => !usedIds.has(h.dedupeId));
-    const pick = (fresh.length > 0 ? fresh : hits)[0];
+    let ordered = fresh.length > 0 ? fresh : hits;
+    const gated = await gateByRelevance(runId, query, ordered);
+    if (gated) {
+      if (gated.length === 0) {
+        log(runId, "info", `Beat ${beat.index}: ${name} results below relevance threshold — trying next source`, {
+          stage: "visual",
+        });
+        continue;
+      }
+      ordered = gated;
+    }
+    const pick = ordered[0];
     if (!pick) continue;
     usedIds.add(pick.dedupeId);
 

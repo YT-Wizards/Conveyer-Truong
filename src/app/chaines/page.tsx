@@ -8,6 +8,7 @@ interface Channel {
   visual_mode: "ai" | "real" | "mix";
   ai_style: string | null;
   visual_prompt: string | null;
+  voice_id: string | null;
   interval_sec: number;
   format: string;
 }
@@ -19,11 +20,12 @@ interface Draft {
   visual_mode: "ai" | "real" | "mix";
   ai_style: string;
   visual_prompt: string;
+  voice_id: string;
   interval_sec: number;
   format: string;
 }
 
-const EMPTY: Draft = { name: "", visual_mode: "mix", ai_style: "cinematic, photo realistic", visual_prompt: "", interval_sec: 6, format: "1920x1080" };
+const EMPTY: Draft = { name: "", visual_mode: "mix", ai_style: "cinematic, photo realistic", visual_prompt: "", voice_id: "", interval_sec: 6, format: "1920x1080" };
 
 export default function ChainesPage() {
   const tr = useT();
@@ -50,7 +52,7 @@ export default function ChainesPage() {
   useEffect(() => { load(); }, [load]);
 
   function bodyOf(d: Draft) {
-    return { name: d.name.trim(), visual_mode: d.visual_mode, ai_style: d.ai_style, visual_prompt: d.visual_prompt, interval_sec: d.interval_sec, format: d.format };
+    return { name: d.name.trim(), visual_mode: d.visual_mode, ai_style: d.ai_style, visual_prompt: d.visual_prompt, voice_id: d.voice_id, interval_sec: d.interval_sec, format: d.format };
   }
 
   async function create() {
@@ -67,7 +69,7 @@ export default function ChainesPage() {
 
   function startEdit(c: Channel) {
     setEditingId(c.id);
-    setEdit({ name: c.name, visual_mode: c.visual_mode, ai_style: c.ai_style ?? "", visual_prompt: c.visual_prompt ?? "", interval_sec: c.interval_sec, format: c.format });
+    setEdit({ name: c.name, visual_mode: c.visual_mode, ai_style: c.ai_style ?? "", visual_prompt: c.visual_prompt ?? "", voice_id: c.voice_id ?? "", interval_sec: c.interval_sec, format: c.format });
   }
 
   async function saveEdit() {
@@ -122,6 +124,12 @@ export default function ChainesPage() {
             {FORMATS.map((f) => <option key={f} value={f}>{f}</option>)}
           </select>
         </div>
+      </div>
+
+      <div>
+        <label className="label">{tr("ElevenLabs voice_id (optionnel — voix de cette chaîne)", "ElevenLabs voice_id (optional — this channel's voice)")}</label>
+        <input className="input" value={d.voice_id} onChange={(e) => set({ ...d, voice_id: e.target.value })}
+          placeholder={tr("vide = voix globale (Paramètres)", "empty = global voice (Settings)")} />
       </div>
 
       <div>

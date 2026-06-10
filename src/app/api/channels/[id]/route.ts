@@ -21,6 +21,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
       visual_mode: body.visual_mode as "ai" | "real" | "mix" | undefined,
       ai_style: body.ai_style != null ? String(body.ai_style) : null,
       visual_prompt: body.visual_prompt != null ? String(body.visual_prompt) : null,
+      voice_id: body.voice_id != null ? String(body.voice_id) : null,
       interval_sec: body.interval_sec != null ? Number(body.interval_sec) : undefined,
       format: body.format != null ? String(body.format) : undefined,
       avatar_id: body.avatar_id != null ? Number(body.avatar_id) : null,
