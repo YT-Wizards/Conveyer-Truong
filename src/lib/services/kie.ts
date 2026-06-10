@@ -223,8 +223,15 @@ export async function downloadKie(url: string, outPath: string): Promise<void> {
  * (used to create an avatar from text). Returns outPath.
  */
 export async function generateAvatarImage(prompt: string, outPath: string): Promise<string> {
-  const styled = `${prompt}. Photorealistic portrait, head and shoulders, looking at camera, neutral studio background, soft lighting, ultra-detailed, 4k.`;
-  const url = await generateImageUrl("", styled, "3:4");
+  // 16:9 on purpose: HeyGen renders a talking photo at the photo's own aspect,
+  // so a wide reference photo = a true full-frame 16:9 presenter (no pillarbox,
+  // no blur-fill needed). Waist-up framing keeps the face large enough for good
+  // lip-sync while still showing a believable environment.
+  const styled =
+    `${prompt}. Photorealistic medium shot, waist-up, centered, looking straight at the camera, ` +
+    `natural realistic environment with soft depth of field, natural lighting, ultra-detailed, 4k. ` +
+    `Wide 16:9 cinematic framing. No text, no watermark.`;
+  const url = await generateImageUrl("", styled, "16:9");
   await downloadKie(url, outPath);
   return outPath;
 }

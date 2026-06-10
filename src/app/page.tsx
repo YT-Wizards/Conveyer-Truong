@@ -35,6 +35,7 @@ export default function CreerVideoPage() {
   const [realPercent, setRealPercent] = useState(80);
   const [secondsPerVisual, setSecondsPerVisual] = useState(4.5);
   const [avatarPercent, setAvatarPercent] = useState(15);
+  const [visualPrompt, setVisualPrompt] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -59,6 +60,7 @@ export default function CreerVideoPage() {
     if (!ch) return;
     setVisualMode(ch.visual_mode);
     setSecondsPerVisual(ch.interval_sec);
+    setVisualPrompt(ch.visual_prompt ?? "");
     if (ch.avatar_id) setAvatarId(ch.avatar_id);
   }
 
@@ -82,6 +84,9 @@ export default function CreerVideoPage() {
           realPercent: visualMode === "mix" ? realPercent : undefined,
           secondsPerVisual,
           avatarPercent,
+          // Empty → undefined so the channel's saved prompt (or the default)
+          // still applies; a typed prompt overrides the channel for this run.
+          visualPrompt: visualPrompt.trim() || undefined,
         }),
       });
       const j = await r.json().catch(() => ({}));
@@ -169,6 +174,22 @@ export default function CreerVideoPage() {
             <input type="range" min={0} max={100} step={5} value={realPercent} onChange={(e) => setRealPercent(Number(e.target.value))} style={{ width: "100%" }} />
           </div>
         )}
+
+        <div>
+          <label className="label">{tr("Prompt visuel (optionnel — guide le choix des images)", "Visual prompt (optional — guides what is shown)")}</label>
+          <textarea className="input" rows={4} value={visualPrompt} onChange={(e) => setVisualPrompt(e.target.value)}
+            placeholder={tr(
+              "Vide = prompt de la chaîne (ou défaut). Décrivez le style documentaire, les lieux, quoi montrer/éviter pour chaque phrase…",
+              "Empty = the channel's prompt (or the default). Describe the documentary style, locations, what to show/avoid for each sentence…"
+            )}
+            style={{ resize: "vertical", lineHeight: 1.5, fontFamily: "inherit" }} />
+          <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
+            {tr(
+              "C'est le « prompt de découpage » : pour chaque phrase de la narration, Gemini écrit la requête (Pexels…) ou le prompt IA à partir de ces consignes.",
+              "This is the \"split prompt\": for each sentence of the narration, Gemini writes the search query (Pexels…) or the AI prompt from this guidance."
+            )}
+          </div>
+        </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
           <div>
