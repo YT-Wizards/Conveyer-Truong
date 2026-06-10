@@ -103,28 +103,40 @@ async function planVisualQueries(
     `${(guidance && guidance.trim()) || DEFAULT_VISUAL_GUIDANCE}\n\n` +
     `${numbered}\n\n` +
     `Return STRICTLY a JSON array, one object per line IN ORDER: {"index": <int>, "visual_query": "<string>"}. No markdown.`;
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  try {
-    const r = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: "application/json", temperature: 0.5, maxOutputTokens: 20000, thinkingConfig: { thinkingBudget: 0 } },
-      }),
-    });
-    if (!r.ok) throw new Error(`Gemini ${r.status}: ${(await r.text()).slice(0, 200)}`);
-    const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
-    const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-    const arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as GeminiQuery[];
-    for (const q of arr) {
-      if (typeof q.index === "number" && q.visual_query) out.set(q.index, q.visual_query.trim());
+  // Gemini under load returns 503 ("high demand") — retry with backoff, then
+  // once on a fallback model, before giving up to the keyword fallback. A failed
+  // plan is the single biggest quality killer (raw sentences → bad matches +
+  // baked-in text), so we try hard here.
+  const body = JSON.stringify({
+    contents: [{ role: "user", parts: [{ text: prompt }] }],
+    generationConfig: { responseMimeType: "application/json", temperature: 0.5, maxOutputTokens: 20000, thinkingConfig: { thinkingBudget: 0 } },
+  });
+  const models = [model, model !== "gemini-2.0-flash" ? "gemini-2.0-flash" : "gemini-flash-latest"];
+  let lastErr = "";
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const useModel = attempt < 3 ? models[0] : models[1];
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 4000 * attempt));
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${useModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      if (!r.ok) throw new Error(`Gemini ${r.status}: ${(await r.text()).slice(0, 200)}`);
+      const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+      const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+      const arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as GeminiQuery[];
+      for (const q of arr) {
+        if (typeof q.index === "number" && q.visual_query) out.set(q.index, q.visual_query.trim());
+      }
+      return out;
+    } catch (e) {
+      lastErr = (e as Error).message;
+      const transient = /503|429|overloaded|high demand|fetch failed|timeout/i.test(lastErr);
+      if (!transient) break;
+      log(runId, "warn", `Gemini attempt ${attempt + 1}/4 failed (${lastErr.slice(0, 100)}) — retrying`, { stage: "plan" });
     }
-  } catch (e) {
-    log(runId, "warn", `Visual-query planning failed (${(e as Error).message.slice(0, 120)}) — using beat text`, {
-      stage: "plan",
-    });
   }
+  log(runId, "warn", `Visual-query planning failed (${lastErr.slice(0, 120)}) — using keyword fallback`, {
+    stage: "plan",
+  });
   return out;
 }
 

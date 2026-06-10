@@ -66,14 +66,23 @@ const UA = "FacelessVideoGenerator/0.1 (local video tool; contact: operator)";
 
 // ── Providers ────────────────────────────────────────────────────────────────
 
-async function pexelsSearch(query: string, runId: string): Promise<ProviderHit[]> {
-  const videos = await searchPexelsVideos(query, {
-    orientation: orientationSetting(),
-    minDuration: Math.max(0, Number(getSetting("STOCK_FOOTAGE_MIN_DURATION") || "3")),
-    perPage: 15,
-    runId,
-  });
+/**
+ * `minDurSec` = the beat's duration. A clip shorter than the beat gets looped by
+ * the compositor, which reads as a jarring visible repeat — so we ask Pexels for
+ * clips that cover the whole beat first, and only fall back to the global
+ * minimum (shorter clips) when that returns nothing.
+ */
+async function pexelsSearch(query: string, runId: string, minDurSec?: number): Promise<ProviderHit[]> {
+  const globalMin = Math.max(0, Number(getSetting("STOCK_FOOTAGE_MIN_DURATION") || "3"));
+  const wanted = Math.max(globalMin, Math.ceil(minDurSec ?? 0));
   const maxH = Math.max(360, Number(getSetting("STOCK_FOOTAGE_MAX_HEIGHT") || "1080"));
+
+  const search = (minDuration: number) =>
+    searchPexelsVideos(query, { orientation: orientationSetting(), minDuration, perPage: 15, runId });
+
+  let videos = await search(wanted);
+  if (videos.length === 0 && wanted > globalMin) videos = await search(globalMin);
+
   const hits: ProviderHit[] = [];
   for (const v of videos) {
     const file = pickBestVideoFile(v, { maxHeight: maxH });
@@ -91,7 +100,7 @@ async function pexelsSearch(query: string, runId: string): Promise<ProviderHit[]
   return hits;
 }
 
-async function pixabayVideoSearch(query: string): Promise<ProviderHit[]> {
+async function pixabayVideoSearch(query: string, minDurSec?: number): Promise<ProviderHit[]> {
   const key = getSetting("PIXABAY_API_KEY");
   if (!key) return [];
   const orient = orientationSetting();
@@ -105,15 +114,19 @@ async function pixabayVideoSearch(query: string): Promise<ProviderHit[]> {
   const resp = await fetch(url, { headers: { "User-Agent": UA } });
   if (!resp.ok) throw new Error(`Pixabay videos ${resp.status}`);
   const data = (await resp.json()) as {
-    hits?: { id: number; pageURL?: string; user?: string; videos?: Record<string, { url: string; width: number; height: number }> }[];
+    hits?: { id: number; duration?: number; pageURL?: string; user?: string; videos?: Record<string, { url: string; width: number; height: number }> }[];
   };
-  return (data.hits ?? [])
-    .map((h): ProviderHit | null => {
+  const all = (data.hits ?? [])
+    .map((h): (ProviderHit & { durationSec?: number }) | null => {
       const v = h.videos?.large?.url ? h.videos.large : h.videos?.medium;
       if (!v?.url) return null;
-      return { kind: "video", url: v.url, dedupeId: `pixabay:${h.id}`, author: h.user ?? null, sourceUrl: h.pageURL, license: "Pixabay License" };
+      return { kind: "video", url: v.url, dedupeId: `pixabay:${h.id}`, author: h.user ?? null, sourceUrl: h.pageURL, license: "Pixabay License", durationSec: h.duration };
     })
-    .filter((x): x is ProviderHit => x !== null);
+    .filter((x): x is ProviderHit & { durationSec?: number } => x !== null);
+  // Prefer clips that cover the whole beat (no visible looping); fall back to all.
+  const want = Math.ceil(minDurSec ?? 0);
+  const covering = want > 0 ? all.filter((h) => (h.durationSec ?? 0) >= want) : all;
+  return covering.length > 0 ? covering : all;
 }
 
 async function pixabayImageSearch(query: string): Promise<ProviderHit[]> {
@@ -205,9 +218,9 @@ async function wikimediaSearch(query: string): Promise<ProviderHit[]> {
   return hits;
 }
 
-const PROVIDERS: Record<string, (q: string, runId: string) => Promise<ProviderHit[]>> = {
-  pexels: (q, runId) => pexelsSearch(q, runId),
-  pixabay: async (q) => [...(await safe(pixabayVideoSearch(q))), ...(await safe(pixabayImageSearch(q)))],
+const PROVIDERS: Record<string, (q: string, runId: string, minDurSec?: number) => Promise<ProviderHit[]>> = {
+  pexels: (q, runId, minDurSec) => pexelsSearch(q, runId, minDurSec),
+  pixabay: async (q, _runId, minDurSec) => [...(await safe(pixabayVideoSearch(q, minDurSec))), ...(await safe(pixabayImageSearch(q)))],
   openverse: (q) => openverseSearch(q),
   wikimedia: (q) => wikimediaSearch(q),
 };
@@ -326,7 +339,7 @@ async function acquireReal(
 
     let hits: ProviderHit[] = [];
     try {
-      hits = await PROVIDERS[name](query, runId);
+      hits = await PROVIDERS[name](query, runId, beatDurSec);
     } catch (e) {
       log(runId, "debug", `${name} search failed: ${(e as Error).message.slice(0, 120)}`, { stage: "visual" });
       continue;

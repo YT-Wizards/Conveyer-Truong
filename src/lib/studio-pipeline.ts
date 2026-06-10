@@ -7,6 +7,7 @@ import { getSetting } from "./settings";
 import { getRunDir } from "./run-paths";
 import { pLimit } from "./plimit";
 import { checkCancelled, clearCancelled, CancelledError } from "./cancellation";
+import { APP_VERSION } from "./version";
 import { synthesizeVoiceover } from "./services/elevenlabs-voiceover";
 import { planBeats, type Beat } from "./services/studio-plan";
 import { acquireVisual } from "./services/visual-source";
@@ -98,7 +99,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
     log(
       runId,
       "info",
-      `Pipeline started · mode=${cfg.visualMode} · ${cfg.secondsPerVisual}s/visual · avatar=${avatar ? `${cfg.avatarPercent}%` : "none"} · real=${cfg.realPercent}%`,
+      `Pipeline started (v${APP_VERSION}) · mode=${cfg.visualMode} · ${cfg.secondsPerVisual}s/visual · avatar=${avatar ? `${cfg.avatarPercent}%` : "none"} · real=${cfg.realPercent}%`,
       { stage: "pipeline" }
     );
 
