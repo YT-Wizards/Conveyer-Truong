@@ -5,6 +5,8 @@
 > 📖 **Non-technical user? Start here:** full step-by-step guide — **[English](./docs/GUIDE-EN.md)** · **[Français](./docs/GUIDE-FR.md)** (installation, API keys, creating avatars/channels/videos, what to type where, costs, troubleshooting).
 >
 > 🌍 The interface itself is **bilingual (English / French)** — toggle FR/EN in the top-right corner.
+>
+> 🔄 **Already installed? How to update:** **[docs/UPDATE.md](./docs/UPDATE.md)** (2 minutes; your keys/avatars/videos are kept).
 
 Paste a script. Pick a recurring **avatar** (created once from a single reference photo and memorized with a name). ElevenLabs narrates the whole script, HeyGen brings your avatar to life lip-synced to that narration, and the rest of the screen is filled with **real footage / photos sourced from across the internet** or **AI-generated b-roll** — your choice (AI / real / mix). Still images get a gradual Ken Burns zoom. Everything is stitched into one MP4 ready for YouTube.
 
