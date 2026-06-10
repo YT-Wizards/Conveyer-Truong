@@ -107,9 +107,12 @@ function renderBeat(
   const durSec = Math.max(0.2, (beat.endMs - beat.startMs) / 1000).toFixed(3);
   const fit = `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=${fps}`;
 
-  // Strip HeyGen's pillarbox bars from the avatar clip so it fills the frame.
+  // Strip HeyGen's pillarbox bars from the avatar clip so it fills the frame,
+  // then shave 4px off every edge: HeyGen renders the talking photo with a
+  // 1–2px near-white fringe (photo on a white canvas) that cropdetect can't
+  // catch (it only detects dark bars) and that reads as "white borders".
   const avCrop = beat.avatarClipPath ? contentCrop(beat.avatarClipPath) : null;
-  const avPre = avCrop ? `crop=${avCrop},` : "";
+  const avPre = (avCrop ? `crop=${avCrop},` : "") + "crop=iw-8:ih-8:4:4,";
 
   // Full-screen avatar — HeyGen clip video + its own lip-synced audio.
   // Blur-fill: a portrait talking-photo can never fill 16:9, and zoom-cropping
