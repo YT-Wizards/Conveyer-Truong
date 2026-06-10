@@ -151,10 +151,13 @@ async function planVisualQueries(
     contents: [{ role: "user", parts: [{ text: prompt }] }],
     generationConfig: { responseMimeType: "application/json", temperature: 0.5, maxOutputTokens: 20000, thinkingConfig: { thinkingBudget: 0 } },
   });
-  const models = [model, model !== "gemini-2.0-flash" ? "gemini-2.0-flash" : "gemini-flash-latest"];
+  // Retry ladder: two shots at the configured model, then progressively less
+  // busy fallbacks — 2.5-flash-lite usually has spare capacity during the
+  // "high demand" windows that 503 the main flash model.
+  const ladder = [...new Set([model, "gemini-2.5-flash", "gemini-2.5-flash-lite"])];
   let lastErr = "";
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const useModel = attempt < 3 ? models[0] : models[1];
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const useModel = ladder[Math.min(attempt === 0 ? 0 : attempt - 1, ladder.length - 1)];
     if (attempt > 0) await new Promise((r) => setTimeout(r, 4000 * attempt));
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${useModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
@@ -182,9 +185,11 @@ async function planVisualQueries(
       return out;
     } catch (e) {
       lastErr = (e as Error).message;
-      const transient = /503|429|overloaded|high demand|fetch failed|timeout/i.test(lastErr);
+      // 404 "model no longer available" is retryable here because the next
+      // attempt climbs the model ladder.
+      const transient = /503|429|404|overloaded|high demand|no longer available|fetch failed|timeout/i.test(lastErr);
       if (!transient) break;
-      log(runId, "warn", `Gemini attempt ${attempt + 1}/4 failed (${lastErr.slice(0, 100)}) — retrying`, { stage: "plan" });
+      log(runId, "warn", `Gemini attempt ${attempt + 1}/5 failed (${lastErr.slice(0, 100)}) — retrying`, { stage: "plan" });
     }
   }
   log(runId, "warn", `Visual-query planning failed (${lastErr.slice(0, 120)}) — using keyword fallback`, {
