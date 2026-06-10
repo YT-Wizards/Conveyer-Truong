@@ -158,7 +158,18 @@ async function planVisualQueries(
     if (attempt > 0) await new Promise((r) => setTimeout(r, 4000 * attempt));
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${useModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+      // 45s hard timeout: a hung Gemini request once stalled planning for
+      // minutes — better to abort and retry than to wait indefinitely.
+      const ctrl = new AbortController();
+      const tt = setTimeout(() => ctrl.abort(), 45_000);
+      let r: Response;
+      try {
+        r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body, signal: ctrl.signal });
+      } catch (e) {
+        throw e instanceof Error && e.name === "AbortError" ? new Error("Gemini timeout after 45s") : e;
+      } finally {
+        clearTimeout(tt);
+      }
       if (!r.ok) throw new Error(`Gemini ${r.status}: ${(await r.text()).slice(0, 200)}`);
       const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
       const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
@@ -232,17 +243,33 @@ export async function planBeats(
   if (base.length === 0) return [];
 
   // 1. Choose avatar beats (only if an avatar is selected for this run).
+  // The hook (beat 0, full-screen) is free — it does not consume the percent —
+  // so the avatar keeps reappearing THROUGHOUT the video, not just at the start:
+  // extra avatar beats are spread evenly over the rest of the timeline and
+  // alternate split-screen → full-screen → split-screen…
   const avatarSet = new Set<number>();
+  const fullSet = new Set<number>([0]);
   if (opts.hasAvatar && opts.avatarPercent > 0) {
-    const count = Math.max(1, Math.round((base.length * Math.min(100, opts.avatarPercent)) / 100));
-    for (const i of spread(base.length, count)) avatarSet.add(i);
-    avatarSet.add(0); // always open on the avatar (the hook)
+    avatarSet.add(0);
+    const extra = Math.round((base.length * Math.min(100, opts.avatarPercent)) / 100);
+    if (extra > 0 && base.length > 1) {
+      const step = (base.length - 1) / extra;
+      let ordinal = 0;
+      for (let i = 1; i <= extra; i++) {
+        const idx = Math.min(base.length - 1, Math.max(1, Math.round((i - 0.5) * step)));
+        if (avatarSet.has(idx)) continue;
+        avatarSet.add(idx);
+        ordinal++;
+        if (ordinal % 2 === 0) fullSet.add(idx); // every 2nd reappearance is full-screen
+      }
+    }
   }
 
   // 2. Visual queries from Gemini for the non-avatar (and split) beats, with the
   // opening of the script as shared context so per-beat choices stay coherent.
   const scriptContext = words.slice(0, 60).map((w) => w.word).join(" ");
-  const visualBeats = base.filter((b) => !avatarSet.has(b.index) || b.index !== 0);
+  // Full-screen avatar beats need no visual; broll + split beats do.
+  const visualBeats = base.filter((b) => !(avatarSet.has(b.index) && fullSet.has(b.index)));
   const queries = await planVisualQueries(
     visualBeats.map((b) => ({ index: b.index, text: b.text })),
     opts.runId,
@@ -253,7 +280,7 @@ export async function planBeats(
   // 3. Assemble beats with layout.
   const beats: Beat[] = base.map((b) => {
     let layout: BeatLayout = "broll";
-    if (avatarSet.has(b.index)) layout = b.index === 0 ? "avatar" : "split";
+    if (avatarSet.has(b.index)) layout = fullSet.has(b.index) ? "avatar" : "split";
     const planned = queries.get(b.index);
     const visualQuery = layout === "avatar" ? "" : planned?.query || keywordsFrom(b.text);
     return { ...b, layout, visualQuery, aiPrompt: planned?.aiPrompt, source: "ai" };
