@@ -170,6 +170,23 @@ export default function CreerVideoPage() {
             {preparing.length > 0 && `${preparing.length} ${tr("avatar(s) en préparation", "avatar(s) preparing")} · `}
             <Link href="/avatars">{tr("Créer ou gérer les avatars →", "Create or manage avatars →")}</Link>
           </div>
+          {(() => {
+            // Picking an avatar does NOT pick its channel — a tester assumed it
+            // does and lost the channel's voice/prompt. Offer the one-click fix.
+            const av = avatars.find((a) => a.id === avatarId);
+            const ch = av?.channel_id != null ? channels.find((c) => c.id === av.channel_id) : undefined;
+            if (!ch || channelId === ch.id) return null;
+            return (
+              <div style={{ fontSize: 12.5, color: "#b45309", marginTop: 6 }}>
+                ⚠ {tr(`Cet avatar appartient à la chaîne « ${ch.name} », mais elle n'est pas sélectionnée — sa voix et son prompt ne s'appliqueront pas.`,
+                       `This avatar belongs to channel "${ch.name}", but that channel isn't selected — its voice and prompt won't apply.`)}{" "}
+                <button type="button" onClick={() => applyChannel(ch.id)}
+                  style={{ background: "none", border: "none", padding: 0, color: "var(--accent)", cursor: "pointer", fontSize: 12.5, textDecoration: "underline" }}>
+                  {tr(`Utiliser la chaîne « ${ch.name} »`, `Use channel "${ch.name}"`)}
+                </button>
+              </div>
+            );
+          })()}
         </div>
 
         <div>

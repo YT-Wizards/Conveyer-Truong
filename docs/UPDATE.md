@@ -19,13 +19,29 @@
 5. Start the app:
    - **Mac:** **`start.command`** · **Windows:** **`start.bat`**
 
-## If you installed with git
+## Recommended: switch to git (update in 5 seconds, forever)
 
+Instead of re-downloading the ZIP every time, install once with **git** — every
+future update is just one command.
+
+**One-time setup:**
+1. Check git is installed: open Terminal (Mac) / CMD (Windows) and type `git --version`.
+   - Mac: if it asks to install developer tools — accept (or run `xcode-select --install`).
+   - Windows: install from **https://git-scm.com/download/win** (Next → Next).
+2. In Terminal/CMD, go where you want the app (e.g. Documents) and run:
+   ```bash
+   git clone https://github.com/Bander4ik/Conveyer-Patrice.git
+   ```
+3. Run the installer once inside the new folder (`install.command` / `install.bat`),
+   then start as usual (`start.command` / `start.bat`).
+
+**Every update after that:**
 ```bash
-cd <app folder>
+cd Conveyer-Patrice
 git pull
 ```
-Then start the app as usual (`start.command` / `start.bat`).
+…then restart the app. That's it — no ZIP, no re-copying folders, and your
+keys/avatars/videos are untouched (they live outside the app folder).
 
 ---
 
