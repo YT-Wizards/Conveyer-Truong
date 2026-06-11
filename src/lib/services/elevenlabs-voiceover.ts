@@ -232,7 +232,10 @@ async function synthesizeElevenLabs(
   const model = getSetting("ELEVENLABS_MODEL") || "eleven_multilingual_v2";
 
   const chunks = chunkScript(script.trim(), modelCharLimit(model));
-  log(runId, "info", `ElevenLabs voiceover: ${chunks.length} chunk(s), model ${model}`, { stage: "voiceover" });
+  // Name the voice AND where it came from — "my channel voice didn't apply" is
+  // only diagnosable if the log says which voice actually won.
+  const voiceSrc = opts.voiceOverride?.trim() ? "channel" : "global settings";
+  log(runId, "info", `ElevenLabs voiceover: ${chunks.length} chunk(s), model ${model}, voice ${voiceId.slice(0, 8)}… (${voiceSrc})`, { stage: "voiceover" });
 
   const settings = voiceSettings();
   const chunkPaths: string[] = [];

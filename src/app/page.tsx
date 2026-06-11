@@ -16,6 +16,7 @@ interface Channel {
   visual_mode: "ai" | "real" | "mix";
   ai_style: string | null;
   visual_prompt: string | null;
+  voice_id: string | null;
   interval_sec: number;
   format: string;
   avatar_id: number | null;
@@ -132,6 +133,20 @@ export default function CreerVideoPage() {
               <option value="">{tr("Aucune — réglages manuels", "None — manual settings")}</option>
               {channels.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
+            {(() => {
+              const ch = channels.find((c) => c.id === channelId);
+              if (!ch) return (
+                <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
+                  {tr("Aucune chaîne = la voix, le prompt et les réglages de chaîne ne s'appliquent PAS.", "No channel = the channel's voice, prompt and defaults do NOT apply.")}
+                </div>
+              );
+              return (
+                <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
+                  {tr("Cette chaîne applique : ", "This channel applies: ")}
+                  {tr("voix", "voice")} {ch.voice_id ? "✓" : tr("par défaut", "default")} · prompt {ch.visual_prompt ? "✓" : "—"} · {ch.interval_sec}s · {ch.visual_mode} · {ch.format}
+                </div>
+              );
+            })()}
           </div>
         </div>
 
