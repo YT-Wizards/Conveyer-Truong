@@ -134,6 +134,21 @@ export async function heygenPost<T = unknown>(pathName: string, body: unknown): 
   }
 }
 
+/**
+ * Authenticated DELETE. Used to free HeyGen resources (e.g. talking photos —
+ * plans cap them at a few slots, so deleting an avatar here must release its
+ * slot there). Throws on HTTP error; callers treat cleanup as best-effort.
+ */
+export async function heygenDelete(pathWithQuery: string): Promise<void> {
+  const resp = await fetchTimeout(`${API_BASE}${pathWithQuery}`, {
+    method: "DELETE",
+    headers: { "X-Api-Key": heygenKey(), Accept: "application/json" },
+  }, JSON_TIMEOUT_MS);
+  if (!resp.ok) {
+    throw new Error(`HeyGen DELETE ${pathWithQuery} ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
+  }
+}
+
 /** Authenticated GET to the HeyGen API base. Returns parsed JSON. */
 export async function heygenGet<T = unknown>(pathWithQuery: string): Promise<T> {
   const resp = await fetchTimeout(`${API_BASE}${pathWithQuery}`, {

@@ -80,8 +80,12 @@ export async function ingestAvatar(avatarId: number): Promise<void> {
     }
     log(lid, "success", "Avatar is ready to use.", { stage: "avatar" });
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    log(lid, "error", `Avatar ingest failed: ${msg.slice(0, 300)}`, { stage: "avatar" });
+    let msg = e instanceof Error ? e.message : String(e);
+    if (/exceeded your limit.*photo avatars/i.test(msg)) {
+      msg +=
+        " — Your HeyGen plan's photo-avatar slots are full. Delete unused avatars here (this also frees the HeyGen slot) or remove old Talking Photos at app.heygen.com, then Retry.";
+    }
+    log(lid, "error", `Avatar ingest failed: ${msg.slice(0, 400)}`, { stage: "avatar" });
     updateAvatar(avatarId, { status: "error", error: msg.slice(0, 500) });
   }
 }
