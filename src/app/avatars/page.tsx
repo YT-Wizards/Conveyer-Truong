@@ -197,6 +197,18 @@ export default function AvatarsPage() {
           <button className="btn" onClick={create} disabled={busy || !name.trim() || (!file && !description.trim())}>
             {busy ? tr("Création…", "Creating…") : tr("Créer l'avatar", "Create avatar")}
           </button>
+          {/* A disabled button looks like "the button does nothing" to a
+              non-technical user — spell out exactly what's missing. */}
+          {!busy && (!name.trim() || (!file && !description.trim())) && (
+            <div style={{ fontSize: 12.5, color: "#b45309", marginTop: 8, lineHeight: 1.5 }}>
+              ⚠ {tr("Pour activer le bouton, ajoutez", "To enable the button, add")}
+              {": "}
+              {[
+                !name.trim() ? tr("un nom (champ « Nom »)", "a name (the \"Name\" field)") : null,
+                !file && !description.trim() ? tr("une image OU une description", "an image OR a description") : null,
+              ].filter(Boolean).join(" + ")}
+            </div>
+          )}
         </div>
       </div>
 
