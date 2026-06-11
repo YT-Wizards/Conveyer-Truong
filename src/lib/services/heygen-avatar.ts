@@ -10,6 +10,7 @@ import {
   uploadTalkingPhoto,
   heygenPost,
   heygenGet,
+  heygenDelete,
 } from "./heygen-client";
 
 /**
@@ -91,6 +92,19 @@ export async function ingestAvatar(avatarId: number): Promise<void> {
 }
 
 async function ingestTalkingPhoto(avatarId: number, bytes: Buffer, mime: string, lid: string): Promise<void> {
+  // Retry path: this avatar already registered a talking photo once. Free that
+  // slot first — plans cap talking photos at a few, so re-uploading without
+  // releasing the old one leaks a slot per retry until creation always fails
+  // with "exceeded your limit".
+  const existing = getAvatar(avatarId)?.heygen_id;
+  if (existing) {
+    try {
+      await heygenDelete(`/v2/talking_photo/${encodeURIComponent(existing)}`);
+      log(lid, "info", "Released the previous HeyGen talking-photo slot", { stage: "avatar" });
+    } catch {
+      // best-effort — the upload below may still succeed if slots are free
+    }
+  }
   log(lid, "info", `Uploading the photo to HeyGen (Talking Photo, ${(bytes.length / 1024).toFixed(0)} KB)…`, { stage: "avatar" });
   const tp = await uploadTalkingPhoto(bytes, mime);
   log(lid, "info", "HeyGen accepted the photo (talking_photo_id received)", { stage: "avatar" });
