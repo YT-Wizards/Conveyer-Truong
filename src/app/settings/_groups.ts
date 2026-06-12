@@ -109,6 +109,11 @@ export const ALL_GROUPS: Group[] = [
         examples: "15 = occasional (default)  ·  30 = frequent host  ·  0 = faceless",
       },
       {
+        key: "AVATAR_SYNC_OFFSET_MS",
+        desc: "Fine-tune avatar lip timing vs the narration, in milliseconds. Use POSITIVE when the lips run AHEAD of the voice (delays the avatar video), NEGATIVE when the lips LAG BEHIND the voice. Leave 0 unless you consistently notice an offset.",
+        examples: "0 = off (default)  ·  120 = lips were early  ·  -120 = lips were late",
+      },
+      {
         key: "AVATAR_BACKGROUND",
         desc: "Background colour HeyGen renders behind the avatar (hex). LEAVE EMPTY (default): a forced colour shows as bars around a portrait photo. The compositor already fills the frame (crop + blurred background).",
         examples: "empty = no forced background (default)  ·  #FFFFFF (white)",
@@ -121,8 +126,8 @@ export const ALL_GROUPS: Group[] = [
     fields: [
       {
         key: "FOOTAGE_SOURCES",
-        desc: "Priority-ordered list of providers to search for real footage. The first that returns a match wins. Videos are used as-is; still images get a Ken Burns zoom.",
-        examples: "pexels,pixabay,openverse,wikimedia",
+        desc: "Priority-ordered list of providers to search for real footage. The first that returns a match wins. Videos are used as-is; still images get a Ken Burns zoom. \"archive\" = archive.org (vintage commercials / industrial & educational films, no key needed).",
+        examples: "pexels,pixabay,openverse,wikimedia  ·  archive,wikimedia,pexels",
       },
       {
         key: "PEXELS_API_KEY",

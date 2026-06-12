@@ -71,7 +71,19 @@ function beatFrames(beat: { startMs: number; endMs: number }, fps: number): numb
   return Math.max(1, Math.round((beat.endMs * fps) / 1000) - Math.round((beat.startMs * fps) / 1000));
 }
 
-/** Slice [startMs,endMs] of the voiceover into its own mp3 (for HeyGen lip-sync). */
+/**
+ * Decode the master narration to PCM WAV once. Input-seeking (-ss before -i) on
+ * MP3 lands on MP3-frame boundaries and is only approximate (±tens of ms,
+ * worse with VBR) — which made every avatar slice except the first (start=0)
+ * slightly offset, so lips looked fine on the opening avatar and wrong on the
+ * later ones. WAV (CBR PCM) input-seeks sample-exactly.
+ */
+export function decodeToWav(srcPath: string, outPath: string): string {
+  runFfmpeg(["-i", srcPath, "-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2", "-y", outPath]);
+  return outPath;
+}
+
+/** Slice [startMs,endMs] of the narration into its own mp3 (drives HeyGen lip-sync). Pass the WAV master for sample-exact cuts. */
 export function sliceAudio(voiceoverPath: string, startMs: number, endMs: number, outPath: string): void {
   const ss = (startMs / 1000).toFixed(3);
   const t = Math.max(0.2, (endMs - startMs) / 1000).toFixed(3);
@@ -122,18 +134,25 @@ function renderBeat(
   const avCrop = beat.avatarClipPath ? contentCrop(beat.avatarClipPath) : null;
   const avPre = (avCrop ? `crop=${avCrop},` : "") + "crop=iw-8:ih-8:4:4,";
 
+  // Optional lip-timing trim for HeyGen's own render latency (AVATAR_SYNC_OFFSET_MS):
+  // positive = avatar video starts LATER (use when lips run ahead of the voice),
+  // negative = earlier (lips behind the voice). 0 (default) = off.
+  const syncMs = Math.round(Number(getSetting("AVATAR_SYNC_OFFSET_MS") || "0")) || 0;
+  const avSeek = syncMs < 0 ? ["-ss", (Math.abs(syncMs) / 1000).toFixed(3)] : [];
+  const avDelay = syncMs > 0 ? `tpad=start_mode=clone:start_duration=${(syncMs / 1000).toFixed(3)},` : "";
+
   // Full-screen avatar — blur-fill: a portrait talking-photo can never fill
   // 16:9, and zoom-cropping it would cut the head. Background = the same clip
   // scaled to fill + blurred, foreground = the clip fitted by height, centered.
   // For an already-16:9 clip the foreground covers the frame exactly (no-op).
   if (beat.avatarClipPath && (beat.layout === "avatar" || !beat.visualPath)) {
     runFfmpeg([
-      "-i", beat.avatarClipPath,
+      ...avSeek, "-i", beat.avatarClipPath,
       "-filter_complex",
       `[0:v]${avPre}split=2[bgs][fgs];` +
         `[bgs]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},boxblur=32:2,setsar=1[bg];` +
         `[fgs]scale=${w}:${h}:force_original_aspect_ratio=decrease,setsar=1[fg];` +
-        `[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=${fps},${pad}[v]`,
+        `[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=${fps},${avDelay}${pad}[v]`,
       "-map", "[v]", "-frames:v", String(frames),
       ...encodeV(fps), outPath,
     ]);
@@ -144,10 +163,10 @@ function renderBeat(
   if (beat.layout === "split" && beat.avatarClipPath && beat.visualPath) {
     const halfW = Math.round(w / 2);
     runFfmpeg([
-      "-i", beat.avatarClipPath,
+      ...avSeek, "-i", beat.avatarClipPath,
       "-stream_loop", "-1", "-i", beat.visualPath,
       "-filter_complex",
-      `[0:v]${avPre}scale=${halfW}:${h}:force_original_aspect_ratio=increase,crop=${halfW}:${h},setsar=1,fps=${fps},${pad}[l];` +
+      `[0:v]${avPre}scale=${halfW}:${h}:force_original_aspect_ratio=increase,crop=${halfW}:${h},setsar=1,fps=${fps},${avDelay}${pad}[l];` +
         `[1:v]scale=${halfW}:${h}:force_original_aspect_ratio=increase,crop=${halfW}:${h},setsar=1,fps=${fps}[r];` +
         `[l][r]hstack=inputs=2[v]`,
       "-map", "[v]", "-frames:v", String(frames),

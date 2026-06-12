@@ -223,6 +223,7 @@ const PROVIDERS: Record<string, (q: string, runId: string, minDurSec?: number) =
   pixabay: async (q, _runId, minDurSec) => [...(await safe(pixabayVideoSearch(q, minDurSec))), ...(await safe(pixabayImageSearch(q)))],
   openverse: (q) => openverseSearch(q),
   wikimedia: (q) => wikimediaSearch(q),
+  archive: (q) => archiveSearch(q),
 };
 
 async function safe<T>(p: Promise<T[]>): Promise<T[]> {
@@ -231,6 +232,57 @@ async function safe<T>(p: Promise<T[]>): Promise<T[]> {
   } catch {
     return [];
   }
+}
+
+/**
+ * Internet Archive (archive.org) — vast CC/public-domain pool of vintage
+ * commercials, industrial & educational films. Opt-in via FOOTAGE_SOURCES
+ * ("archive"). Two-step API: advancedsearch for identifiers, then per-item
+ * metadata to pick a reasonably small mp4 derivative.
+ */
+async function archiveSearch(query: string): Promise<ProviderHit[]> {
+  const search = new URL("https://archive.org/advancedsearch.php");
+  search.searchParams.set("q", `(${query.slice(0, 120)}) AND mediatype:(movies)`);
+  search.searchParams.append("fl[]", "identifier");
+  search.searchParams.append("fl[]", "title");
+  search.searchParams.append("sort[]", "downloads desc");
+  search.searchParams.set("rows", "8");
+  search.searchParams.set("output", "json");
+  const resp = await fetch(search, { headers: { "User-Agent": UA } });
+  if (!resp.ok) throw new Error(`archive.org search ${resp.status}`);
+  const data = (await resp.json()) as { response?: { docs?: { identifier?: string; title?: string }[] } };
+  const docs = (data.response?.docs ?? []).filter((d) => d.identifier).slice(0, 3);
+
+  const hits: ProviderHit[] = [];
+  for (const d of docs) {
+    try {
+      const metaResp = await fetch(`https://archive.org/metadata/${encodeURIComponent(d.identifier!)}`, {
+        headers: { "User-Agent": UA },
+      });
+      if (!metaResp.ok) continue;
+      const meta = (await metaResp.json()) as {
+        files?: { name?: string; size?: string; format?: string }[];
+        metadata?: { licenseurl?: string; creator?: string };
+      };
+      // Smallest mp4 derivative under 80MB — archive masters are often huge MPEG2.
+      const mp4s = (meta.files ?? [])
+        .filter((f) => f.name?.toLowerCase().endsWith(".mp4") && Number(f.size || 0) > 0 && Number(f.size) < 80 * 1024 * 1024)
+        .sort((a, b) => Number(a.size) - Number(b.size));
+      const file = mp4s[0];
+      if (!file?.name) continue;
+      hits.push({
+        kind: "video",
+        url: `https://archive.org/download/${encodeURIComponent(d.identifier!)}/${encodeURIComponent(file.name)}`,
+        dedupeId: `archive:${d.identifier}`,
+        author: meta.metadata?.creator ?? null,
+        sourceUrl: `https://archive.org/details/${encodeURIComponent(d.identifier!)}`,
+        license: meta.metadata?.licenseurl ?? "archive.org item license",
+      });
+    } catch {
+      // skip this item, keep the rest
+    }
+  }
+  return hits;
 }
 
 function configuredProviders(): string[] {

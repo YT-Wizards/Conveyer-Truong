@@ -94,6 +94,7 @@ export const SETTING_KEYS = [
   "BEAT_MIN_SEC",              // shortest beat/scene (s): sentence ends earlier than this merge into the next beat (default 3)
   "BEAT_MAX_SEC",              // hard cap on a beat/scene (s): mid-sentence cut only here (default 10)
   "AVATAR_FREQUENCY_PERCENT",  // 0–100, % of beats where the avatar appears (default 15)
+  "AVATAR_SYNC_OFFSET_MS",     // fine-tune avatar lip timing vs narration (ms); + = video later, − = earlier; 0 = off
   "REAL_RATIO_PERCENT",        // 0–100, % of b-roll from real footage vs AI (default 80). Used for "mix" mode.
   "VISUAL_MODE",               // ai | real | mix — default visual source for new videos (default mix)
   "FOOTAGE_SOURCES",           // CSV priority list: pexels,pixabay,openverse,wikimedia
@@ -283,6 +284,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   BEAT_MIN_SEC: "3",
   BEAT_MAX_SEC: "10",
   AVATAR_FREQUENCY_PERCENT: "15",
+  AVATAR_SYNC_OFFSET_MS: "0",
   REAL_RATIO_PERCENT: "80",
   VISUAL_MODE: "mix",
   FOOTAGE_SOURCES: "pexels,pixabay,openverse,wikimedia",

@@ -38,6 +38,7 @@ export default function ParametresPage() {
     { id: "pixabay", label: "Pixabay" },
     { id: "openverse", label: "Openverse" },
     { id: "wikimedia", label: "Wikimedia" },
+    { id: "archive", label: "Archive.org" },
   ];
   const footageList = (): string[] => {
     const raw = val("FOOTAGE_SOURCES") || "pexels,pixabay,openverse,wikimedia";
@@ -187,8 +188,8 @@ export default function ParametresPage() {
             </div>
             <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
               {tr(
-                "La 1ère source est essayée en premier. Pour un rendu moins « stock », mets Wikimedia / Openverse en priorité (images d'archive réelles) et garde Pexels / Pixabay en secours. Ajoute leurs clés API ci-dessus.",
-                "The first source is tried first. For a less 'stock' look, prioritize Wikimedia / Openverse (real archive imagery) and keep Pexels / Pixabay as fallback. Add their API keys above."
+                "La 1ère source est essayée en premier. Pour un rendu moins « stock », mets Wikimedia / Openverse / Archive.org en priorité (images & films d'archive réels — Archive.org a des pubs et films industriels vintage) et garde Pexels / Pixabay en secours. Ajoute leurs clés API ci-dessus.",
+                "The first source is tried first. For a less 'stock' look, prioritize Wikimedia / Openverse / Archive.org (real archive imagery & films — Archive.org has vintage commercials and industrial footage) and keep Pexels / Pixabay as fallback. Add their API keys above."
               )}
             </div>
           </div>

@@ -12,7 +12,7 @@ import { synthesizeVoiceover } from "./services/elevenlabs-voiceover";
 import { planBeats, type Beat } from "./services/studio-plan";
 import { acquireVisual } from "./services/visual-source";
 import { generateAvatarClip, type AvatarHandle } from "./services/heygen-video";
-import { assembleStudioVideo, sliceAudio, type RenderBeat } from "./services/studio-assemble";
+import { assembleStudioVideo, sliceAudio, decodeToWav, type RenderBeat } from "./services/studio-assemble";
 
 /**
  * AVATAR DOCUMENTARY pipeline.
@@ -134,6 +134,10 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
     fs.writeFileSync(path.join(runDir, "beats.json"), JSON.stringify(beats, null, 2), "utf-8");
 
     // 3. Fetch visuals + generate avatar clips per beat (concurrency-limited).
+    // Avatar slices are cut from a PCM WAV copy of the narration — MP3 input
+    // seeking is approximate, which offset every slice except the first and
+    // made later avatar lips drift from the master track.
+    const voiceoverWav = decodeToWav(voiceover.filePath, path.join(runDir, "voiceover.wav"));
     const visualConc = Math.max(1, Number(getSetting("VISUAL_CONCURRENCY") || "3"));
     const avatarConc = Math.max(1, Number(getSetting("AVATAR_CONCURRENCY") || "2"));
     const limitVisual = pLimit(visualConc);
@@ -163,7 +167,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
         if (avatar && (beat.layout === "avatar" || beat.layout === "split")) {
           try {
             const beatAudio = path.join(avatarDir, `beat_${String(beat.index).padStart(4, "0")}.mp3`);
-            sliceAudio(voiceover.filePath, beat.startMs, beat.endMs, beatAudio);
+            sliceAudio(voiceoverWav, beat.startMs, beat.endMs, beatAudio);
             const clip = path.join(avatarDir, `beat_${String(beat.index).padStart(4, "0")}.mp4`);
             await limitAvatar(() =>
               generateAvatarClip(runId, avatar, beatAudio, clip, { title: `beat ${beat.index}`, resolution: cfg.format })
