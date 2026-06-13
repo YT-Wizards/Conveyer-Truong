@@ -127,10 +127,24 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
     });
     if (beats.length === 0) throw new Error("No beats produced from the voiceover.");
 
-    // Clamp coverage to the whole audio: first beat starts at 0, last ends at audio end.
+    // TILE the beats across the whole timeline: each beat's end = the next
+    // beat's start, first beat starts at 0, last ends at the audio end.
+    //
+    // Beats came from word timings as [firstWord.start, lastWord.end], leaving a
+    // GAP between one beat's last word and the next beat's first word (the pause
+    // between sentences). The compositor renders each beat back-to-back with no
+    // gap, but the master narration KEEPS those pauses — so the video ran
+    // progressively ahead of the audio: avatar lips matched on beat 0 and drifted
+    // further out of sync on every later avatar beat (and b-roll showed "early").
+    // Tiling removes the gaps from the model entirely → video length == audio
+    // length, and every beat (its HeyGen audio slice AND its rendered frames)
+    // is pinned to its true position on the narration timeline.
     const durMs = Math.round(voiceover.durationSec * 1000);
     beats[0].startMs = 0;
-    beats[beats.length - 1].endMs = Math.max(beats[beats.length - 1].endMs, durMs);
+    for (let i = 0; i < beats.length - 1; i++) {
+      beats[i].endMs = beats[i + 1].startMs;
+    }
+    beats[beats.length - 1].endMs = Math.max(beats[beats.length - 1].startMs + 200, durMs);
     fs.writeFileSync(path.join(runDir, "beats.json"), JSON.stringify(beats, null, 2), "utf-8");
 
     // 3. Fetch visuals + generate avatar clips per beat (concurrency-limited).
