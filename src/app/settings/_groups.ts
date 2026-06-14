@@ -85,8 +85,8 @@ export const ALL_GROUPS: Group[] = [
       },
       {
         key: "REAL_RATIO_PERCENT",
-        desc: "In 'mix' mode, what % of b-roll comes from REAL footage vs AI generation. 80 = mostly real (matches the reference style).",
-        examples: "80 = mostly real (default)  ·  50 = half/half  ·  100 = all real",
+        desc: "In 'mix' mode, the TARGET split between REAL footage and AI generation. Real beats still fall back to AI when no ≥threshold match is found after 3 attempts, so the final mix leans more AI on hard-to-match topics.",
+        examples: "50 = half/half (default)  ·  80 = mostly real  ·  100 = prefer real everywhere",
       },
       {
         key: "SECONDS_PER_VISUAL",
@@ -152,8 +152,8 @@ export const ALL_GROUPS: Group[] = [
       },
       {
         key: "REAL_MATCH_THRESHOLD",
-        desc: "Relevance gate for real footage. When > 0, Gemini scores how well each stock result matches the visual query (0–100); results below the bar are skipped and the beat falls through to the next source or AI generation. Requires GOOGLE_API_KEY. 0 = off.",
-        examples: "0 = off (default)  ·  60 = balanced  ·  75 = strict (more AI fallbacks)",
+        desc: "Relevance gate for real footage. Gemini scores how well each stock result matches the visual query (0–100); results below the bar are skipped and the beat falls through to the next source, then to AI generation. Requires GOOGLE_API_KEY. Higher = fewer generic 'stock' clips, more precise AI shots.",
+        examples: "80 = precise (default)  ·  60 = balanced  ·  0 = off (accept any match)",
       },
       {
         key: "YT_DLP_ENABLED",

@@ -430,6 +430,94 @@ async function gateByRelevance(
 }
 
 /** Produce an mp4 for a real-footage beat using one configured provider. */
+/** Progressively broaden a query to widen the candidate net on retries. */
+function broadenQuery(query: string, level: number): string {
+  if (level <= 0) return query;
+  const words = query
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 2);
+  const keep = level === 1 ? 4 : 2; // attempt 2 → top 4 words, attempt 3 → top 2
+  return (words.length ? words : query.split(/\s+/)).slice(0, keep).join(" ") || query;
+}
+
+/**
+ * One pass over all configured sources for a given SEARCH query. Every candidate
+ * is still judged against `gateQuery` (the beat's true intent) at the relevance
+ * threshold, so broadening the search to find candidates never lowers the 80%
+ * match bar. Returns a result, or null if no source yields a passing clip.
+ */
+async function searchRealOnce(
+  runId: string,
+  beat: Beat,
+  searchQuery: string,
+  gateQuery: string,
+  beatDurSec: number,
+  outPath: string,
+  usedIds: Set<string>,
+  resolution?: string
+): Promise<VisualResult | null> {
+  const tmpDir = os.tmpdir();
+  for (const name of configuredProviders()) {
+    if (name === "youtube") {
+      if (getSetting("YT_DLP_ENABLED") !== "1") continue;
+      try {
+        const yt = await acquireYouTube(runId, searchQuery, beatDurSec, outPath, usedIds);
+        if (yt) return yt;
+      } catch (e) {
+        log(runId, "debug", `youtube source failed: ${(e as Error).message.slice(0, 120)}`, { stage: "visual" });
+      }
+      continue;
+    }
+
+    let hits: ProviderHit[] = [];
+    try {
+      hits = await PROVIDERS[name](searchQuery, runId, beatDurSec);
+    } catch (e) {
+      log(runId, "debug", `${name} search failed: ${(e as Error).message.slice(0, 120)}`, { stage: "visual" });
+      continue;
+    }
+    const fresh = hits.filter((h) => !usedIds.has(h.dedupeId));
+    let ordered = fresh.length > 0 ? fresh : hits;
+    const gated = await gateByRelevance(runId, gateQuery, ordered);
+    if (gated) {
+      if (gated.length === 0) continue; // nothing here clears the match bar
+      ordered = gated;
+    }
+    const pick = ordered[0];
+    if (!pick) continue;
+    usedIds.add(pick.dedupeId);
+
+    try {
+      if (pick.kind === "video") {
+        await downloadToFile(pick.url, outPath, { "User-Agent": UA });
+        log(runId, "info", `Beat ${beat.index}: real video via ${name} (${searchQuery})`, { stage: "visual" });
+        return { path: outPath, kind: "video", provider: name, attribution: pick };
+      }
+      const tmpImg = path.join(tmpDir, `kb_${runId.slice(0, 8)}_${beat.index}${path.extname(new URL(pick.url).pathname) || ".jpg"}`);
+      await downloadToFile(pick.url, tmpImg, { "User-Agent": UA });
+      kenBurns(tmpImg, outPath, beatDurSec, beat.index % 2 === 1, resolution);
+      try {
+        fs.unlinkSync(tmpImg);
+      } catch {}
+      log(runId, "info", `Beat ${beat.index}: real still + Ken Burns via ${name} (${searchQuery})`, { stage: "visual" });
+      return { path: outPath, kind: "image", provider: name, attribution: pick };
+    } catch (e) {
+      log(runId, "debug", `${name} fetch/render failed for beat ${beat.index}: ${(e as Error).message.slice(0, 120)}`, {
+        stage: "visual",
+      });
+    }
+  }
+  return null;
+}
+
+/**
+ * Real footage with up to 3 attempts: try the exact query, then two
+ * progressively broader searches, before the caller falls back to AI. Each
+ * attempt still gates candidates against the beat's true intent at the relevance
+ * threshold, so this finds MORE real footage without accepting worse matches.
+ */
 async function acquireReal(
   runId: string,
   beat: Beat,
@@ -440,65 +528,17 @@ async function acquireReal(
 ): Promise<VisualResult | null> {
   const query = visualPromptToQuery(beat.visualQuery || beat.text);
   if (!query) return null;
-  const tmpDir = os.tmpdir();
 
-  for (const name of configuredProviders()) {
-    // Opt-in YouTube source (yt-dlp) — handled specially (it downloads itself).
-    if (name === "youtube") {
-      if (getSetting("YT_DLP_ENABLED") !== "1") continue;
-      try {
-        const yt = await acquireYouTube(runId, query, beatDurSec, outPath, usedIds);
-        if (yt) return yt;
-      } catch (e) {
-        log(runId, "debug", `youtube source failed: ${(e as Error).message.slice(0, 120)}`, { stage: "visual" });
-      }
-      continue;
-    }
-
-    let hits: ProviderHit[] = [];
-    try {
-      hits = await PROVIDERS[name](query, runId, beatDurSec);
-    } catch (e) {
-      log(runId, "debug", `${name} search failed: ${(e as Error).message.slice(0, 120)}`, { stage: "visual" });
-      continue;
-    }
-    const fresh = hits.filter((h) => !usedIds.has(h.dedupeId));
-    let ordered = fresh.length > 0 ? fresh : hits;
-    const gated = await gateByRelevance(runId, query, ordered);
-    if (gated) {
-      if (gated.length === 0) {
-        log(runId, "info", `Beat ${beat.index}: ${name} results below relevance threshold — trying next source`, {
-          stage: "visual",
-        });
-        continue;
-      }
-      ordered = gated;
-    }
-    const pick = ordered[0];
-    if (!pick) continue;
-    usedIds.add(pick.dedupeId);
-
-    try {
-      if (pick.kind === "video") {
-        await downloadToFile(pick.url, outPath, { "User-Agent": UA });
-        log(runId, "info", `Beat ${beat.index}: real video via ${name} (${query})`, { stage: "visual" });
-        return { path: outPath, kind: "video", provider: name, attribution: pick };
-      }
-      // image → Ken Burns
-      const tmpImg = path.join(tmpDir, `kb_${runId.slice(0, 8)}_${beat.index}${path.extname(new URL(pick.url).pathname) || ".jpg"}`);
-      await downloadToFile(pick.url, tmpImg, { "User-Agent": UA });
-      kenBurns(tmpImg, outPath, beatDurSec, beat.index % 2 === 1, resolution);
-      try {
-        fs.unlinkSync(tmpImg);
-      } catch {}
-      log(runId, "info", `Beat ${beat.index}: real still + Ken Burns via ${name} (${query})`, { stage: "visual" });
-      return { path: outPath, kind: "image", provider: name, attribution: pick };
-    } catch (e) {
-      log(runId, "debug", `${name} fetch/render failed for beat ${beat.index}: ${(e as Error).message.slice(0, 120)}`, {
+  const MAX_ATTEMPTS = 3;
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    const searchQuery = broadenQuery(query, attempt);
+    if (attempt > 0) {
+      log(runId, "info", `Beat ${beat.index}: no ≥80% real match yet — retry ${attempt}/2 (broader: "${searchQuery}")`, {
         stage: "visual",
       });
-      // try next provider
     }
+    const res = await searchRealOnce(runId, beat, searchQuery, query, beatDurSec, outPath, usedIds, resolution);
+    if (res) return res;
   }
   return null;
 }
@@ -586,7 +626,7 @@ export async function acquireVisual(
   if (beat.source === "real") {
     const real = await acquireReal(runId, beat, beatDurSec, outPath, usedIds, opts.resolution);
     if (real) return real;
-    log(runId, "warn", `Beat ${beat.index}: no real footage found — falling back to AI`, { stage: "visual" });
+    log(runId, "warn", `Beat ${beat.index}: no ≥80% real match after 3 attempts — generating with AI`, { stage: "visual" });
   }
   return acquireAi(runId, beat, beatDurSec, outPath, opts.aiStyle, opts.resolution);
 }

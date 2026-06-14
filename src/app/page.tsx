@@ -33,7 +33,7 @@ export default function CreerVideoPage() {
   const [channelId, setChannelId] = useState<number | null>(null);
   const [avatarId, setAvatarId] = useState<number | null>(null);
   const [visualMode, setVisualMode] = useState<VisualMode>("mix");
-  const [realPercent, setRealPercent] = useState(80);
+  const [realPercent, setRealPercent] = useState(50);
   const [secondsPerVisual, setSecondsPerVisual] = useState(4.5);
   const [avatarPercent, setAvatarPercent] = useState(15);
   const [visualPrompt, setVisualPrompt] = useState("");
