@@ -44,9 +44,14 @@ interface ProviderHit {
   url: string;
   /** Stable dedupe id, e.g. "pexels:123". */
   dedupeId: string;
+  /** Small preview image the vision scorer actually looks at (a video's poster
+   *  frame, or the image itself). Undefined → scored by title text only. */
+  thumbUrl?: string;
   author?: string | null;
   sourceUrl?: string;
   license?: string | null;
+  /** Which provider produced it (filled by gatherCandidates). */
+  provider?: string;
 }
 
 function orientationSetting(): Orientation {
@@ -91,6 +96,7 @@ async function pexelsSearch(query: string, runId: string, minDurSec?: number): P
         kind: "video",
         url: file.link,
         dedupeId: `pexels:${v.id}`,
+        thumbUrl: v.image, // poster frame — what the vision scorer judges
         author: v.user?.name ?? null,
         sourceUrl: v.url,
         license: "Pexels License",
@@ -143,13 +149,13 @@ async function pixabayImageSearch(query: string): Promise<ProviderHit[]> {
   const resp = await fetch(url, { headers: { "User-Agent": UA } });
   if (!resp.ok) throw new Error(`Pixabay images ${resp.status}`);
   const data = (await resp.json()) as {
-    hits?: { id: number; pageURL?: string; user?: string; largeImageURL?: string; fullHDURL?: string }[];
+    hits?: { id: number; pageURL?: string; user?: string; largeImageURL?: string; fullHDURL?: string; webformatURL?: string; previewURL?: string }[];
   };
   return (data.hits ?? [])
     .map((h): ProviderHit | null => {
       const u = h.fullHDURL || h.largeImageURL;
       if (!u) return null;
-      return { kind: "image", url: u, dedupeId: `pixabay-img:${h.id}`, author: h.user ?? null, sourceUrl: h.pageURL, license: "Pixabay License" };
+      return { kind: "image", url: u, dedupeId: `pixabay-img:${h.id}`, thumbUrl: h.webformatURL || h.previewURL || u, author: h.user ?? null, sourceUrl: h.pageURL, license: "Pixabay License" };
     })
     .filter((x): x is ProviderHit => x !== null);
 }
@@ -166,7 +172,7 @@ async function openverseSearch(query: string): Promise<ProviderHit[]> {
   const resp = await fetch(url, { headers });
   if (!resp.ok) throw new Error(`Openverse ${resp.status}`);
   const data = (await resp.json()) as {
-    results?: { id: string; url?: string; creator?: string; foreign_landing_url?: string; license?: string; attribution?: string }[];
+    results?: { id: string; url?: string; thumbnail?: string; creator?: string; foreign_landing_url?: string; license?: string; attribution?: string }[];
   };
   return (data.results ?? [])
     .filter((r) => r.url)
@@ -174,6 +180,7 @@ async function openverseSearch(query: string): Promise<ProviderHit[]> {
       kind: "image",
       url: r.url as string,
       dedupeId: `openverse:${r.id}`,
+      thumbUrl: r.thumbnail || r.url,
       author: r.creator ?? null,
       sourceUrl: r.foreign_landing_url,
       license: r.license ?? null,
@@ -210,6 +217,7 @@ async function wikimediaSearch(query: string): Promise<ProviderHit[]> {
       kind: "image",
       url: u,
       dedupeId: `wikimedia:${p.title}`,
+      thumbUrl: info.thumburl || u,
       author: info.extmetadata?.Artist?.value?.replace(/<[^>]+>/g, "").slice(0, 120) ?? null,
       sourceUrl: info.descriptionurl,
       license: info.extmetadata?.LicenseShortName?.value ?? null,
@@ -274,6 +282,7 @@ async function archiveSearch(query: string): Promise<ProviderHit[]> {
         kind: "video",
         url: `https://archive.org/download/${encodeURIComponent(d.identifier!)}/${encodeURIComponent(file.name)}`,
         dedupeId: `archive:${d.identifier}`,
+        thumbUrl: `https://archive.org/services/img/${encodeURIComponent(d.identifier!)}`,
         author: meta.metadata?.creator ?? null,
         sourceUrl: `https://archive.org/details/${encodeURIComponent(d.identifier!)}`,
         license: meta.metadata?.licenseurl ?? "archive.org item license",
@@ -363,73 +372,17 @@ async function acquireYouTube(
   return null;
 }
 
-/** Human-readable text for a hit (slug from its page URL), for relevance scoring. */
+/** Human-readable title for a hit (slug from its page URL) — text the scorer reads. */
 function hitLabel(h: ProviderHit): string {
   try {
     const p = new URL(h.sourceUrl || "").pathname;
     const slug = p.split("/").filter(Boolean).pop() || "";
-    const words = slug.replace(/\d+/g, " ").replace(/[-_]+/g, " ").trim();
+    const words = decodeURIComponent(slug).replace(/\.[a-z0-9]+$/i, "").replace(/\d+/g, " ").replace(/[-_]+/g, " ").trim();
     if (words.length > 3) return words;
   } catch {}
   return h.dedupeId.replace(/^[a-z-]+:/, "").replace(/[-_]+/g, " ");
 }
 
-/**
- * Relevance gate (REAL_MATCH_THRESHOLD > 0): one Gemini call scores how well
- * each candidate's title matches the visual query (0–100); hits below the bar
- * are dropped, so generic stock results fall through to the next source or to
- * AI generation. Fail-open: returns null (gate off) when disabled, no Gemini
- * key, or on any error — a run must never fail because of the gate.
- */
-async function gateByRelevance(
-  runId: string,
-  query: string,
-  hits: ProviderHit[]
-): Promise<ProviderHit[] | null> {
-  const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "0")));
-  if (threshold <= 0 || hits.length === 0) return null;
-  const apiKey = getSetting("GOOGLE_API_KEY");
-  if (!apiKey) return null;
-
-  const candidates = hits.slice(0, 8);
-  const lines = candidates.map((h, i) => `[${i}] ${hitLabel(h)}`).join("\n");
-  const prompt =
-    `Visual query: "${query}"\n\nStock footage candidates (one per line as "[index] title"):\n${lines}\n\n` +
-    `For EACH candidate, score 0-100 how well it visually matches the query (100 = exactly this subject). ` +
-    `Return STRICTLY a JSON array: [{"i": <int>, "score": <int>}]. No markdown.`;
-  try {
-    const model = getSetting("SCENE_SPLIT_MODEL") || "gemini-flash-latest";
-    const r = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 2000, thinkingConfig: { thinkingBudget: 0 } },
-        }),
-      }
-    );
-    if (!r.ok) throw new Error(`Gemini ${r.status}`);
-    const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
-    const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-    const arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as { i: number; score: number }[];
-    const scores = new Map(arr.map((x) => [Number(x.i), Number(x.score)]));
-    const passing = candidates
-      .map((h, i) => ({ h, score: scores.get(i) ?? 0 }))
-      .filter((x) => x.score >= threshold)
-      .sort((a, b) => b.score - a.score)
-      .map((x) => x.h);
-    log(runId, "debug", `Relevance gate: ${passing.length}/${candidates.length} hits >= ${threshold} for "${query}"`, {
-      stage: "visual",
-    });
-    return passing;
-  } catch {
-    return null; // fail-open
-  }
-}
-
-/** Produce an mp4 for a real-footage beat using one configured provider. */
 /** Progressively broaden a query to widen the candidate net on retries. */
 function broadenQuery(query: string, level: number): string {
   if (level <= 0) return query;
@@ -442,81 +395,169 @@ function broadenQuery(query: string, level: number): string {
   return (words.length ? words : query.split(/\s+/)).slice(0, keep).join(" ") || query;
 }
 
+const SOURCE_POOL_PER_PROVIDER = 5; // candidates pulled from each source
+const SOURCE_POOL_MAX = 14;         // total candidates scored per attempt
+
 /**
- * One pass over all configured sources for a given SEARCH query. Every candidate
- * is still judged against `gateQuery` (the beat's true intent) at the relevance
- * threshold, so broadening the search to find candidates never lowers the 80%
- * match bar. Returns a result, or null if no source yields a passing clip.
+ * Gather candidates from EVERY enabled source for one search query (in
+ * parallel, failure-isolated), tagged with their provider, deduped, and minus
+ * anything already used. No early "first source wins" — the scorer picks the
+ * global best across all sources.
  */
-async function searchRealOnce(
+async function gatherCandidates(
   runId: string,
-  beat: Beat,
   searchQuery: string,
-  gateQuery: string,
   beatDurSec: number,
-  outPath: string,
-  usedIds: Set<string>,
-  resolution?: string
-): Promise<VisualResult | null> {
-  const tmpDir = os.tmpdir();
-  for (const name of configuredProviders()) {
-    if (name === "youtube") {
-      if (getSetting("YT_DLP_ENABLED") !== "1") continue;
+  usedIds: Set<string>
+): Promise<ProviderHit[]> {
+  const names = configuredProviders().filter((n) => n !== "youtube" && PROVIDERS[n]);
+  const lists = await Promise.all(
+    names.map(async (name) => {
       try {
-        const yt = await acquireYouTube(runId, searchQuery, beatDurSec, outPath, usedIds);
-        if (yt) return yt;
+        const hits = await PROVIDERS[name](searchQuery, runId, beatDurSec);
+        return hits.slice(0, SOURCE_POOL_PER_PROVIDER).map((h) => ({ ...h, provider: name }));
       } catch (e) {
-        log(runId, "debug", `youtube source failed: ${(e as Error).message.slice(0, 120)}`, { stage: "visual" });
+        log(runId, "debug", `${name} search failed: ${(e as Error).message.slice(0, 120)}`, { stage: "visual" });
+        return [] as ProviderHit[];
       }
-      continue;
-    }
-
-    let hits: ProviderHit[] = [];
-    try {
-      hits = await PROVIDERS[name](searchQuery, runId, beatDurSec);
-    } catch (e) {
-      log(runId, "debug", `${name} search failed: ${(e as Error).message.slice(0, 120)}`, { stage: "visual" });
-      continue;
-    }
-    const fresh = hits.filter((h) => !usedIds.has(h.dedupeId));
-    let ordered = fresh.length > 0 ? fresh : hits;
-    const gated = await gateByRelevance(runId, gateQuery, ordered);
-    if (gated) {
-      if (gated.length === 0) continue; // nothing here clears the match bar
-      ordered = gated;
-    }
-    const pick = ordered[0];
-    if (!pick) continue;
-    usedIds.add(pick.dedupeId);
-
-    try {
-      if (pick.kind === "video") {
-        await downloadToFile(pick.url, outPath, { "User-Agent": UA });
-        log(runId, "info", `Beat ${beat.index}: real video via ${name} (${searchQuery})`, { stage: "visual" });
-        return { path: outPath, kind: "video", provider: name, attribution: pick };
-      }
-      const tmpImg = path.join(tmpDir, `kb_${runId.slice(0, 8)}_${beat.index}${path.extname(new URL(pick.url).pathname) || ".jpg"}`);
-      await downloadToFile(pick.url, tmpImg, { "User-Agent": UA });
-      kenBurns(tmpImg, outPath, beatDurSec, beat.index % 2 === 1, resolution);
-      try {
-        fs.unlinkSync(tmpImg);
-      } catch {}
-      log(runId, "info", `Beat ${beat.index}: real still + Ken Burns via ${name} (${searchQuery})`, { stage: "visual" });
-      return { path: outPath, kind: "image", provider: name, attribution: pick };
-    } catch (e) {
-      log(runId, "debug", `${name} fetch/render failed for beat ${beat.index}: ${(e as Error).message.slice(0, 120)}`, {
-        stage: "visual",
-      });
+    })
+  );
+  const seen = new Set<string>();
+  const pool: ProviderHit[] = [];
+  // Round-robin across providers so the pool isn't dominated by one source.
+  for (let i = 0; i < SOURCE_POOL_PER_PROVIDER; i++) {
+    for (const list of lists) {
+      const h = list[i];
+      if (!h || usedIds.has(h.dedupeId) || seen.has(h.dedupeId)) continue;
+      seen.add(h.dedupeId);
+      pool.push(h);
+      if (pool.length >= SOURCE_POOL_MAX) return pool;
     }
   }
-  return null;
+  return pool;
+}
+
+/** Fetch a candidate's preview as base64 for the vision scorer (small images only). */
+async function fetchThumb(url: string): Promise<{ mime: string; data: string } | null> {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 12000);
+    const r = await fetch(url, { headers: { "User-Agent": UA }, signal: ctrl.signal }).finally(() => clearTimeout(t));
+    if (!r.ok) return null;
+    const mime = (r.headers.get("content-type") || "image/jpeg").split(";")[0];
+    if (!/^image\//.test(mime)) return null;
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.byteLength === 0 || buf.byteLength > 4 * 1024 * 1024) return null; // skip empty/huge
+    return { mime, data: buf.toString("base64") };
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Real footage with up to 3 attempts: try the exact query, then two
- * progressively broader searches, before the caller falls back to AI. Each
- * attempt still gates candidates against the beat's true intent at the relevance
- * threshold, so this finds MORE real footage without accepting worse matches.
+ * Score the whole candidate pool with ONE Gemini vision call and return the
+ * single best hit if it clears the threshold. Gemini actually LOOKS at each
+ * candidate's preview image (not just its title — that is why a clip titled
+ * "yellow boxes" but showing Chinese soybean paste used to slip through) and
+ * scores 0-100 for how well it fits BOTH the scene line AND the overall video
+ * context. Fail-open: with no Gemini key or on error, falls back to the first
+ * candidate so a run never stalls.
+ */
+async function scoreAndPick(
+  runId: string,
+  beatIndex: number,
+  sceneQuery: string,
+  sceneText: string,
+  videoContext: string | undefined,
+  pool: ProviderHit[]
+): Promise<{ hit: ProviderHit; score: number } | null> {
+  if (pool.length === 0) return null;
+  const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "80")));
+  const apiKey = getSetting("GOOGLE_API_KEY");
+  if (!apiKey || threshold <= 0) return { hit: pool[0], score: 100 }; // can't judge → accept best-effort
+
+  const thumbs = await Promise.all(pool.map((h) => (h.thumbUrl ? fetchThumb(h.thumbUrl) : Promise.resolve(null))));
+
+  // Build a single multimodal request: instructions + (title + image) per candidate.
+  const parts: ({ text: string } | { inline_data: { mime_type: string; data: string } })[] = [
+    {
+      text:
+        `You are choosing the single best stock clip for ONE scene of a documentary video.\n` +
+        `OVERALL VIDEO TOPIC: "${(videoContext || sceneText).slice(0, 400)}"\n` +
+        `THIS SCENE (narration): "${sceneText.slice(0, 240)}"\n` +
+        `WANTED VISUAL: "${sceneQuery}"\n\n` +
+        `Below are numbered candidates, each as a title line then its preview image. ` +
+        `For EACH, score 0-100 how well the IMAGE itself fits this scene AND stays consistent with the overall video topic ` +
+        `(100 = exactly the wanted subject and on-topic; 0 = wrong subject, wrong language/region, off-topic, or low quality). ` +
+        `Judge what you actually SEE, not the title. Return STRICTLY JSON: [{"i":<int>,"score":<int>}]. No markdown.`,
+    },
+  ];
+  pool.forEach((h, i) => {
+    parts.push({ text: `[${i}] ${h.kind} from ${h.provider}: ${hitLabel(h)}` });
+    const thumb = thumbs[i];
+    if (thumb) parts.push({ inline_data: { mime_type: thumb.mime, data: thumb.data } });
+  });
+
+  try {
+    const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL") || "gemini-flash-latest";
+    const r = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts }],
+          generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 2000, thinkingConfig: { thinkingBudget: 0 } },
+        }),
+      }
+    );
+    if (!r.ok) throw new Error(`Gemini ${r.status}`);
+    const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+    const arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as { i: number; score: number }[];
+    const scored = arr
+      .map((x) => ({ hit: pool[Number(x.i)], score: Number(x.score) }))
+      .filter((x) => x.hit && Number.isFinite(x.score))
+      .sort((a, b) => b.score - a.score);
+    const best = scored[0];
+    const withThumbs = thumbs.filter(Boolean).length;
+    log(runId, "debug", `Beat ${beatIndex}: scored ${pool.length} candidates (${withThumbs} with image) — best ${best ? best.score : "n/a"}/${threshold} (${best ? best.hit.provider : "—"})`, { stage: "visual" });
+    return best ?? { hit: pool[0], score: 0 };
+  } catch (e) {
+    log(runId, "debug", `Beat ${beatIndex}: scoring failed (${(e as Error).message.slice(0, 80)}) — using first candidate`, { stage: "visual" });
+    return { hit: pool[0], score: 100 }; // fail-open
+  }
+}
+
+/** Download/render a chosen hit into outPath as a beat clip. */
+async function materialize(
+  runId: string,
+  beat: Beat,
+  hit: ProviderHit,
+  beatDurSec: number,
+  outPath: string,
+  resolution?: string
+): Promise<VisualResult> {
+  if (hit.kind === "video") {
+    await downloadToFile(hit.url, outPath, { "User-Agent": UA });
+    return { path: outPath, kind: "video", provider: hit.provider ?? "real", attribution: hit };
+  }
+  const tmpImg = path.join(os.tmpdir(), `kb_${runId.slice(0, 8)}_${beat.index}${path.extname(new URL(hit.url).pathname) || ".jpg"}`);
+  await downloadToFile(hit.url, tmpImg, { "User-Agent": UA });
+  kenBurns(tmpImg, outPath, beatDurSec, beat.index % 2 === 1, resolution);
+  try {
+    fs.unlinkSync(tmpImg);
+  } catch {}
+  return { path: outPath, kind: "image", provider: hit.provider ?? "real", attribution: hit };
+}
+
+/**
+ * Real footage, best-of-all-sources. For up to 3 attempts (exact query, then two
+ * broader searches) it gathers candidates from EVERY enabled source into one
+ * pool and asks Gemini-vision to pick the single best match for the scene AND
+ * the overall video context. The winner is used only if it clears
+ * REAL_MATCH_THRESHOLD; otherwise the next attempt runs, then the caller falls
+ * back to AI. (Source order/"priority" no longer matters — the best wins.)
  */
 async function acquireReal(
   runId: string,
@@ -524,21 +565,40 @@ async function acquireReal(
   beatDurSec: number,
   outPath: string,
   usedIds: Set<string>,
-  resolution?: string
+  resolution?: string,
+  videoContext?: string
 ): Promise<VisualResult | null> {
   const query = visualPromptToQuery(beat.visualQuery || beat.text);
   if (!query) return null;
+  const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "80")));
 
-  const MAX_ATTEMPTS = 3;
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+  // Opt-in YouTube source is download-only (no preview to score) — try it first.
+  if (getSetting("YT_DLP_ENABLED") === "1" && configuredProviders().includes("youtube")) {
+    try {
+      const yt = await acquireYouTube(runId, query, beatDurSec, outPath, usedIds);
+      if (yt) return yt;
+    } catch {
+      /* fall through to the scored pool */
+    }
+  }
+
+  for (let attempt = 0; attempt < 3; attempt++) {
     const searchQuery = broadenQuery(query, attempt);
     if (attempt > 0) {
-      log(runId, "info", `Beat ${beat.index}: no ≥80% real match yet — retry ${attempt}/2 (broader: "${searchQuery}")`, {
-        stage: "visual",
-      });
+      log(runId, "info", `Beat ${beat.index}: best real match below ${threshold}% — retry ${attempt}/2 (broader: "${searchQuery}")`, { stage: "visual" });
     }
-    const res = await searchRealOnce(runId, beat, searchQuery, query, beatDurSec, outPath, usedIds, resolution);
-    if (res) return res;
+    const pool = await gatherCandidates(runId, searchQuery, beatDurSec, usedIds);
+    if (pool.length === 0) continue;
+    const best = await scoreAndPick(runId, beat.index, query, beat.text, videoContext, pool);
+    if (!best || best.score < threshold) continue;
+    usedIds.add(best.hit.dedupeId);
+    try {
+      const res = await materialize(runId, beat, best.hit, beatDurSec, outPath, resolution);
+      log(runId, "info", `Beat ${beat.index}: real ${res.kind} via ${best.hit.provider} — match ${best.score}% (${searchQuery})`, { stage: "visual" });
+      return res;
+    } catch (e) {
+      log(runId, "debug", `Beat ${beat.index}: best pick failed to download (${(e as Error).message.slice(0, 100)}) — retrying`, { stage: "visual" });
+    }
   }
   return null;
 }
@@ -620,11 +680,11 @@ export async function acquireVisual(
   beat: Beat,
   outPath: string,
   usedIds: Set<string>,
-  opts: { aiStyle?: string; resolution?: string } = {}
+  opts: { aiStyle?: string; resolution?: string; videoContext?: string } = {}
 ): Promise<VisualResult> {
   const beatDurSec = Math.max(0.8, (beat.endMs - beat.startMs) / 1000);
   if (beat.source === "real") {
-    const real = await acquireReal(runId, beat, beatDurSec, outPath, usedIds, opts.resolution);
+    const real = await acquireReal(runId, beat, beatDurSec, outPath, usedIds, opts.resolution, opts.videoContext);
     if (real) return real;
     log(runId, "warn", `Beat ${beat.index}: no ≥80% real match after 3 attempts — generating with AI`, { stage: "visual" });
   }

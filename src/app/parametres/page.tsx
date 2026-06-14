@@ -189,8 +189,8 @@ export default function ParametresPage() {
             </div>
             <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
               {tr(
-                "La 1ère source est essayée en premier. Pour un rendu moins « stock », mets Wikimedia / Openverse / Archive.org en priorité (images & films d'archive réels — Archive.org a des pubs et films industriels vintage) et garde Pexels / Pixabay en secours. Ajoute leurs clés API ci-dessus.",
-                "The first source is tried first. For a less 'stock' look, prioritize Wikimedia / Openverse / Archive.org (real archive imagery & films — Archive.org has vintage commercials and industrial footage) and keep Pexels / Pixabay as fallback. Add their API keys above."
+                "Cochez les sources à utiliser. Pour CHAQUE plan, la plateforme cherche dans TOUTES les sources cochées, puis l'IA (vision) choisit la meilleure correspondance — l'ordre n'a plus d'importance. Archive.org a des pubs et films industriels vintage ; Wikimedia/Openverse = archives réelles. Ajoutez leurs clés API ci-dessus.",
+                "Tick the sources to use. For EACH shot the platform searches ALL ticked sources, then the AI (vision) picks the best match — the order no longer matters. Archive.org has vintage commercials & industrial films; Wikimedia/Openverse = real archive imagery. Add their API keys above."
               )}
             </div>
           </div>

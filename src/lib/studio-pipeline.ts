@@ -157,6 +157,9 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
     const limitVisual = pLimit(visualConc);
     const limitAvatar = pLimit(avatarConc);
     const usedIds = new Set<string>();
+    // One-line topic of the whole video — passed to the footage scorer so a clip
+    // must fit the overall context, not just its own sentence.
+    const videoContext = script.replace(/\s+/g, " ").trim().slice(0, 400);
 
     const renderBeats: RenderBeat[] = await Promise.all(
       beats.map(async (beat): Promise<RenderBeat> => {
@@ -167,7 +170,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
         if (beat.layout !== "avatar") {
           try {
             const out = path.join(brollDir, `beat_${String(beat.index).padStart(4, "0")}.mp4`);
-            const res = await limitVisual(() => acquireVisual(runId, beat, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format }));
+            const res = await limitVisual(() => acquireVisual(runId, beat, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext }));
             visualPath = res.path;
           } catch (e) {
             log(runId, "warn", `Beat ${beat.index} visual failed (${(e as Error).message.slice(0, 120)}) — will reuse a neighbour`, {
