@@ -128,8 +128,9 @@ export default function ParametresPage() {
           {field(tr("Pixabay — clé API (optionnel)", "Pixabay — API key (optional)"), "PIXABAY_API_KEY")}
         </div>
 
-        <div style={{ borderTop: "1px solid var(--border)", paddingTop: 14, display: "grid", gap: 16 }}>
-          <div className="faint" style={{ fontSize: 12, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em" }}>{tr("Avancé", "Advanced")}</div>
+        <details style={{ borderTop: "1px solid var(--border)", paddingTop: 14 }}>
+          <summary className="faint" style={{ cursor: "pointer", fontSize: 12, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em", userSelect: "none" }}>{tr("Avancé (optionnel)", "Advanced (optional)")}</summary>
+          <div style={{ display: "grid", gap: 16, marginTop: 14 }}>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
             <div>
               <label className="label">{tr("Provider IA", "AI provider")}</label>
@@ -198,7 +199,8 @@ export default function ParametresPage() {
             {tr("Autres options avancées :", "Other advanced options:")}{" "}
             <Link href="/settings">{tr("réglages complets →", "full settings →")}</Link>
           </div>
-        </div>
+          </div>
+        </details>
 
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <button className="btn" onClick={save} disabled={saving || Object.keys(dirty).length === 0}>

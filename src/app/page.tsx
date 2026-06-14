@@ -189,55 +189,71 @@ export default function CreerVideoPage() {
           })()}
         </div>
 
-        <div>
-          <label className="label">{tr("Mode visuel", "Visual mode")}</label>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
-            {seg("ai", tr("Images IA", "AI images"), tr("B-roll généré (nano-banana / Veo)", "Generated b-roll (nano-banana / Veo)"))}
-            {seg("real", tr("Vrai footage", "Real footage"), tr("Vidéos & images réelles d'internet", "Real videos & images from the internet"))}
-            {seg("mix", tr("Mix", "Mix"), tr("Mélange réel + IA", "Blend real + AI"))}
-          </div>
-        </div>
-
-        {visualMode === "mix" && (
-          <div>
-            <label className="label">
-              {tr("Équilibre réel / IA", "Real / AI balance")} — {realPercent}% {tr("réel", "real")} / {100 - realPercent}% {tr("IA", "AI")}
-            </label>
-            <input type="range" min={0} max={100} step={5} value={realPercent} onChange={(e) => setRealPercent(Number(e.target.value))} style={{ width: "100%" }} />
-          </div>
-        )}
-
-        <div>
-          <label className="label">{tr("Prompt visuel (optionnel — guide le choix des images)", "Visual prompt (optional — guides what is shown)")}</label>
-          <textarea className="input" rows={4} value={visualPrompt} onChange={(e) => setVisualPrompt(e.target.value)}
-            placeholder={tr(
-              "Vide = prompt de la chaîne (ou défaut). Décrivez le style documentaire, les lieux, quoi montrer/éviter pour chaque phrase…",
-              "Empty = the channel's prompt (or the default). Describe the documentary style, locations, what to show/avoid for each sentence…"
-            )}
-            style={{ resize: "vertical", lineHeight: 1.5, fontFamily: "inherit" }} />
-          <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
+        {/* Everything below is optional — a picked channel already sets it.
+            Collapsed by default so the common flow is just script + avatar +
+            channel + Generate (tester asked for a simpler screen). */}
+        <details style={{ border: "1px solid var(--border)", borderRadius: "var(--r-sm)", padding: "10px 14px", background: "var(--surface)" }}>
+          <summary style={{ cursor: "pointer", fontSize: 13.5, fontWeight: 600, userSelect: "none" }}>
+            {tr("Options avancées (optionnel)", "Advanced options (optional)")}
+          </summary>
+          <div className="faint" style={{ fontSize: 12, margin: "4px 0 14px" }}>
             {tr(
-              "C'est le « prompt de découpage » : pour chaque phrase de la narration, Gemini écrit la requête (Pexels…) ou le prompt IA à partir de ces consignes.",
-              "This is the \"split prompt\": for each sentence of the narration, Gemini writes the search query (Pexels…) or the AI prompt from this guidance."
+              "Inutile si vous avez choisi une chaîne — elle applique déjà ces réglages.",
+              "Not needed if you picked a channel — it already applies these settings."
             )}
           </div>
-        </div>
+          <div style={{ display: "grid", gap: 16 }}>
+            <div>
+              <label className="label">{tr("Mode visuel", "Visual mode")}</label>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
+                {seg("ai", tr("Images IA", "AI images"), tr("B-roll généré (nano-banana / Veo)", "Generated b-roll (nano-banana / Veo)"))}
+                {seg("real", tr("Vrai footage", "Real footage"), tr("Vidéos & images réelles d'internet", "Real videos & images from the internet"))}
+                {seg("mix", tr("Mix", "Mix"), tr("Mélange réel + IA", "Blend real + AI"))}
+              </div>
+            </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
-          <div>
-            <label className="label">{tr("Intervalle par visuel (s)", "Seconds per visual")}</label>
-            <input className="input" type="number" min={1.5} max={15} step={0.5} value={secondsPerVisual}
-              onChange={(e) => { const n = Number(e.target.value); if (e.target.value !== "" && Number.isFinite(n)) setSecondsPerVisual(n); }} />
-          </div>
-          <div>
-            <label className="label">{tr("Avatar à l'écran", "Avatar on screen")} — {avatarPercent}% {tr("des plans", "of beats")}</label>
-            <input type="range" min={0} max={60} step={5} value={avatarPercent} disabled={avatarId == null}
-              onChange={(e) => setAvatarPercent(Number(e.target.value))} style={{ width: "100%", opacity: avatarId == null ? 0.4 : 1 }} />
-            <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
-              {avatarId == null ? tr("Choisissez un avatar pour activer.", "Pick an avatar to enable.") : tr("Fréquence d'apparition de l'avatar.", "How often the avatar appears.")}
+            {visualMode === "mix" && (
+              <div>
+                <label className="label">
+                  {tr("Équilibre réel / IA", "Real / AI balance")} — {realPercent}% {tr("réel", "real")} / {100 - realPercent}% {tr("IA", "AI")}
+                </label>
+                <input type="range" min={0} max={100} step={5} value={realPercent} onChange={(e) => setRealPercent(Number(e.target.value))} style={{ width: "100%" }} />
+              </div>
+            )}
+
+            <div>
+              <label className="label">{tr("Prompt visuel (optionnel — guide le choix des images)", "Visual prompt (optional — guides what is shown)")}</label>
+              <textarea className="input" rows={4} value={visualPrompt} onChange={(e) => setVisualPrompt(e.target.value)}
+                placeholder={tr(
+                  "Vide = prompt de la chaîne (ou défaut). Décrivez le style documentaire, les lieux, quoi montrer/éviter pour chaque phrase…",
+                  "Empty = the channel's prompt (or the default). Describe the documentary style, locations, what to show/avoid for each sentence…"
+                )}
+                style={{ resize: "vertical", lineHeight: 1.5, fontFamily: "inherit" }} />
+              <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
+                {tr(
+                  "C'est le « prompt de découpage » : pour chaque phrase de la narration, Gemini écrit la requête (Pexels…) ou le prompt IA à partir de ces consignes.",
+                  "This is the \"split prompt\": for each sentence of the narration, Gemini writes the search query (Pexels…) or the AI prompt from this guidance."
+                )}
+              </div>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+              <div>
+                <label className="label">{tr("Intervalle par visuel (s)", "Seconds per visual")}</label>
+                <input className="input" type="number" min={1.5} max={15} step={0.5} value={secondsPerVisual}
+                  onChange={(e) => { const n = Number(e.target.value); if (e.target.value !== "" && Number.isFinite(n)) setSecondsPerVisual(n); }} />
+              </div>
+              <div>
+                <label className="label">{tr("Avatar à l'écran", "Avatar on screen")} — {avatarPercent}% {tr("des plans", "of beats")}</label>
+                <input type="range" min={0} max={60} step={5} value={avatarPercent} disabled={avatarId == null}
+                  onChange={(e) => setAvatarPercent(Number(e.target.value))} style={{ width: "100%", opacity: avatarId == null ? 0.4 : 1 }} />
+                <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
+                  {avatarId == null ? tr("Choisissez un avatar pour activer.", "Pick an avatar to enable.") : tr("Fréquence d'apparition de l'avatar.", "How often the avatar appears.")}
+                </div>
+              </div>
             </div>
           </div>
-        </div>
+        </details>
 
         <div>
           <button className="btn" onClick={start} disabled={busy || !script.trim()}>
