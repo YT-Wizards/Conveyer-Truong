@@ -58,7 +58,6 @@ export default function ParametresPage() {
       writeFootage([...list, id]);
     }
   };
-  const setFootagePriority = (id: string) => writeFootage([id, ...footageList().filter((x) => x !== id)]);
 
   async function save() {
     setSaving(true);
@@ -170,7 +169,7 @@ export default function ParametresPage() {
           {field(tr("Style images IA par défaut", "Default AI image style"), "AI_IMAGE_STYLE")}
 
           <div>
-            <label className="label">{tr("Sources de footage réel (1ère = priorité)", "Real footage sources (1st = priority)")}</label>
+            <label className="label">{tr("Sources de footage réel", "Real footage sources")}</label>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center", marginBottom: 8 }}>
               {ALL_FOOTAGE.map((src) => (
                 <label key={src.id} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
@@ -178,14 +177,6 @@ export default function ParametresPage() {
                   {src.label}
                 </label>
               ))}
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span className="faint" style={{ fontSize: 12 }}>{tr("Priorité :", "Priority:")}</span>
-              <select className="input" style={{ maxWidth: 240 }} value={footageList()[0] ?? ""} onChange={(e) => setFootagePriority(e.target.value)}>
-                {footageList().map((id) => (
-                  <option key={id} value={id}>{ALL_FOOTAGE.find((f) => f.id === id)?.label ?? id}</option>
-                ))}
-              </select>
             </div>
             <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
               {tr(
