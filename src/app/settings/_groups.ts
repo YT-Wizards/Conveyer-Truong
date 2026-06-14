@@ -152,8 +152,13 @@ export const ALL_GROUPS: Group[] = [
       },
       {
         key: "REAL_MATCH_THRESHOLD",
-        desc: "Relevance gate for real footage. Gemini scores how well each stock result matches the visual query (0–100); results below the bar are skipped and the beat falls through to the next source, then to AI generation. Requires GOOGLE_API_KEY. Higher = fewer generic 'stock' clips, more precise AI shots.",
-        examples: "80 = precise (default)  ·  60 = balanced  ·  0 = off (accept any match)",
+        desc: "Relevance bar (0–100) applied to BOTH real footage and AI images. Gemini-vision looks at each candidate and scores its fit to the scene + the whole-video topic. Real clips below the bar fall through to other sources then to AI; AI images below the bar are regenerated (see AI_REGEN_ATTEMPTS). Requires GOOGLE_API_KEY. Higher = stricter.",
+        examples: "80 = precise (default)  ·  85 = strict  ·  0 = off (accept any match)",
+      },
+      {
+        key: "AI_REGEN_ATTEMPTS",
+        desc: "How many times an AI-generated image may be regenerated when it scores below REAL_MATCH_THRESHOLD (too off-topic, low quality, or has baked-in text). The best of the attempts is kept. 1 = never regenerate.",
+        examples: "2 = default  ·  3 = try harder (slower/costlier)  ·  1 = off",
       },
       {
         key: "YT_DLP_ENABLED",

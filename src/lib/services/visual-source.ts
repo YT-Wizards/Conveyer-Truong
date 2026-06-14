@@ -616,6 +616,68 @@ function aiAspect(resolution?: string): string {
   return o === "portrait" ? "9:16" : o === "square" ? "1:1" : "16:9";
 }
 
+const IMG_STOPWORDS = new Set(
+  ("the a an and or but of to in on for with by at from as is are was were be this that these those it its you your we our they their will would can could should what why how when where who about into over under then than so just more very really there here not no yes if have has had do does did".split(/\s+/))
+);
+/** Reduce a sentence to a few concrete keywords — NEVER feed raw narration to an
+ *  image model (it renders the sentence as on-screen text, e.g. a card with the
+ *  script written on it). */
+function keywordsOnly(text: string): string {
+  const words = text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
+  const kept = words.filter((w) => w.length > 2 && !IMG_STOPWORDS.has(w));
+  return (kept.length ? kept : words).slice(0, 8).join(" ");
+}
+
+/** Score ONE locally-generated image 0-100 for fit to the scene + video context (vision). */
+async function scoreLocalImage(
+  runId: string,
+  beatIndex: number,
+  sceneQuery: string,
+  sceneText: string,
+  videoContext: string | undefined,
+  filePath: string
+): Promise<number> {
+  const apiKey = getSetting("GOOGLE_API_KEY");
+  if (!apiKey) return 100; // can't judge → accept
+  let data: string;
+  try {
+    const buf = fs.readFileSync(filePath);
+    if (buf.byteLength === 0 || buf.byteLength > 6 * 1024 * 1024) return 100; // too big to send → accept
+    data = buf.toString("base64");
+  } catch {
+    return 100;
+  }
+  const mime = filePath.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+  const instr =
+    `You are quality-checking ONE AI-generated image for a documentary scene.\n` +
+    `OVERALL VIDEO TOPIC: "${(videoContext || sceneText).slice(0, 300)}"\n` +
+    `THIS SCENE: "${sceneText.slice(0, 200)}"\nWANTED VISUAL: "${sceneQuery}"\n` +
+    `Score 0-100: does the IMAGE fit this scene AND the topic, look photorealistic and high quality, ` +
+    `and contain NO readable text/letters/captions/fake labels? Any baked-in text, gibberish words, fantasy/abstract look, ` +
+    `or off-topic subject must score LOW. Return STRICTLY JSON {"score":<int>}.`;
+  try {
+    const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL") || "gemini-flash-latest";
+    const r = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: instr }, { inline_data: { mime_type: mime, data } }] }],
+          generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 500, thinkingConfig: { thinkingBudget: 0 } },
+        }),
+      }
+    );
+    if (!r.ok) throw new Error(`Gemini ${r.status}`);
+    const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+    const m = JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? text) as { score?: number };
+    return Number.isFinite(m.score) ? Math.max(0, Math.min(100, Number(m.score))) : 100;
+  } catch {
+    return 100; // fail-open
+  }
+}
+
 /** AI b-roll for a beat — kie.ai (nano-banana image + Ken Burns, or Veo video) or 69labs/Grok. */
 async function acquireAi(
   runId: string,
@@ -628,8 +690,12 @@ async function acquireAi(
 ): Promise<VisualResult> {
   const provider = (getSetting("AI_PROVIDER") || "kie").toLowerCase();
   const style = (aiStyle ?? getSetting("AI_IMAGE_STYLE")) || "";
-  // Suppress baked-in captions/labels that nano-banana/Veo tend to render.
-  const noText = "no text, no captions, no subtitles, no words, no letters, no watermark, no logo";
+  // Hard ban on baked-in text — nano-banana/Veo love to render the prompt (or the
+  // narration) onto cards, boxes and signs. Also blank/unlabeled packaging so it
+  // doesn't invent fake brand labels.
+  const noText =
+    "absolutely no text, no captions, no words, no letters, no numbers, no labels, no brand names, no logos, " +
+    "no signs, no posters, no handwriting, no writing on any object, blank unlabeled plain packaging, no watermark";
   // Anchor the generation to the WHOLE video's topic, not just this sentence —
   // an abstract per-scene prompt was producing off-topic art (e.g. a fantasy
   // mage for a laundry-detergent video). Plus hard quality + realism negatives.
@@ -638,31 +704,56 @@ async function acquireAi(
   const realism =
     "photorealistic, real-world, high quality, sharp focus, high resolution, natural lighting, documentary photography. " +
     "NOT fantasy, NOT sci-fi, NOT surreal, NOT abstract, NOT digital art, NOT illustration, NOT 3D render, no glowing magic, no neon";
-  // Prefer the rich Gemini-written generation prompt for this beat; fall back to
-  // the short stock query (raw narration only as a last resort — models tend to
-  // render it as on-screen text).
-  const prompt = [beat.aiPrompt || beat.visualQuery || beat.text, contextAnchor, style, realism, noText].filter(Boolean).join(", ");
+  // Prefer the rich Gemini-written generation prompt; fall back to the short stock
+  // query, then to KEYWORDS of the narration — never the raw sentence (it gets
+  // rendered as on-screen text).
+  const base = beat.aiPrompt || beat.visualQuery || keywordsOnly(beat.text);
+  const VARIANTS = ["", "alternative composition, different camera angle", "another realistic shot, cleaner simple framing"];
+  const buildPrompt = (v: string) => [base, contextAnchor, style, realism, noText, v].filter(Boolean).join(", ");
   const aspect = aiAspect(resolution);
+  const gateQuery = visualPromptToQuery(beat.visualQuery || beat.text) || base;
+  const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "80")));
+  const maxAttempts = Math.max(1, Math.min(3, Number(getSetting("AI_REGEN_ATTEMPTS") || "2")));
 
   if (provider === "kie") {
     const media = (getSetting("KIE_AI_MEDIA") || "image").toLowerCase();
     if (media === "video") {
-      const url = await generateVideoUrl(runId, prompt, aspect, Math.ceil(beatDurSec));
+      const url = await generateVideoUrl(runId, buildPrompt(""), aspect, Math.ceil(beatDurSec));
       await downloadKie(url, outPath);
       log(runId, "info", `Beat ${beat.index}: AI video via kie.ai/Veo`, { stage: "visual" });
       return { path: outPath, kind: "ai", provider: "kie:veo" };
     }
-    // nano-banana image → Ken Burns
-    const url = await generateImageUrl(runId, prompt, aspect);
-    const tmpImg = path.join(os.tmpdir(), `kie_${runId.slice(0, 8)}_${beat.index}.png`);
-    await downloadKie(url, tmpImg);
-    kenBurns(tmpImg, outPath, beatDurSec, beat.index % 2 === 1, resolution);
-    try {
-      fs.unlinkSync(tmpImg);
-    } catch {}
-    log(runId, "info", `Beat ${beat.index}: AI still via kie.ai/nano-banana + Ken Burns`, { stage: "visual" });
+    // nano-banana image → score against the scene/context → regenerate if weak.
+    // The SAME REAL_MATCH_THRESHOLD that gates real footage also gates AI here.
+    let best: { path: string; score: number } | null = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const tmpImg = path.join(os.tmpdir(), `kie_${runId.slice(0, 8)}_${beat.index}_${attempt}.png`);
+      try {
+        const url = await generateImageUrl(runId, buildPrompt(VARIANTS[attempt] || ""), aspect);
+        await downloadKie(url, tmpImg);
+      } catch (e) {
+        log(runId, "debug", `Beat ${beat.index}: AI image gen failed (${(e as Error).message.slice(0, 80)})`, { stage: "visual" });
+        continue;
+      }
+      const score = maxAttempts === 1 ? 100 : await scoreLocalImage(runId, beat.index, gateQuery, beat.text, videoContext, tmpImg);
+      if (!best || score > best.score) {
+        if (best) { try { fs.unlinkSync(best.path); } catch {} }
+        best = { path: tmpImg, score };
+      } else {
+        try { fs.unlinkSync(tmpImg); } catch {}
+      }
+      if (score >= threshold) break;
+      if (attempt < maxAttempts - 1) {
+        log(runId, "info", `Beat ${beat.index}: AI image scored ${score}% (<${threshold}) — regenerating ${attempt + 1}/${maxAttempts - 1}`, { stage: "visual" });
+      }
+    }
+    if (!best) throw new Error(`AI image generation produced nothing for beat ${beat.index}`);
+    kenBurns(best.path, outPath, beatDurSec, beat.index % 2 === 1, resolution);
+    try { fs.unlinkSync(best.path); } catch {}
+    log(runId, "info", `Beat ${beat.index}: AI still via kie.ai/nano-banana + Ken Burns — match ${best.score}%`, { stage: "visual" });
     return { path: outPath, kind: "ai", provider: "kie:nano-banana" };
   }
+  const prompt = buildPrompt("");
 
   // 69labs / Grok text-to-video (reuses the existing engine + retries).
   const dir = path.dirname(outPath);

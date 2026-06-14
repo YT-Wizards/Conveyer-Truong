@@ -100,6 +100,7 @@ export const SETTING_KEYS = [
   "FOOTAGE_SOURCES",           // CSV priority list: pexels,pixabay,openverse,wikimedia
   "REAL_MATCH_THRESHOLD",      // 0–100. >0 = Gemini scores how well each stock hit matches the query; hits below the bar are skipped (falls back to AI). 0 = off.
   "VISION_MATCH_MODEL",        // Gemini model used to visually score footage candidates (vision). Empty = SCENE_SPLIT_MODEL / gemini-flash-latest.
+  "AI_REGEN_ATTEMPTS",         // 1–3. AI images are scored like real footage; below REAL_MATCH_THRESHOLD they regenerate up to this many tries (default 2). 1 = off.
   "PIXABAY_API_KEY",           // Pixabay (images + videos). Free, no attribution.
   "OPENVERSE_TOKEN",           // Optional Openverse bearer token for higher rate limits
   "AVATAR_BACKGROUND",         // HeyGen avatar background color (hex) + placeholder color
@@ -291,6 +292,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   FOOTAGE_SOURCES: "pexels,pixabay,openverse,wikimedia",
   REAL_MATCH_THRESHOLD: "80",
   VISION_MATCH_MODEL: "",
+  AI_REGEN_ATTEMPTS: "2",
   PIXABAY_API_KEY: "",
   OPENVERSE_TOKEN: "",
   AVATAR_BACKGROUND: "",
