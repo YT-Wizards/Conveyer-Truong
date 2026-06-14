@@ -1,4 +1,4 @@
-import fs from "node:fs";
+﻿import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -472,7 +472,7 @@ async function scoreAndPick(
   pool: ProviderHit[]
 ): Promise<{ hit: ProviderHit; score: number } | null> {
   if (pool.length === 0) return null;
-  const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "80")));
+  const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "85")));
   const apiKey = getSetting("GOOGLE_API_KEY");
   if (!apiKey || threshold <= 0) return { hit: pool[0], score: 100 }; // can't judge → accept best-effort
 
@@ -570,7 +570,7 @@ async function acquireReal(
 ): Promise<VisualResult | null> {
   const query = visualPromptToQuery(beat.visualQuery || beat.text);
   if (!query) return null;
-  const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "80")));
+  const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "85")));
 
   // Opt-in YouTube source is download-only (no preview to score) — try it first.
   if (getSetting("YT_DLP_ENABLED") === "1" && configuredProviders().includes("youtube")) {
@@ -708,12 +708,14 @@ async function acquireAi(
   // query, then to KEYWORDS of the narration — never the raw sentence (it gets
   // rendered as on-screen text).
   const base = beat.aiPrompt || beat.visualQuery || keywordsOnly(beat.text);
-  const VARIANTS = ["", "alternative composition, different camera angle", "another realistic shot, cleaner simple framing"];
+  const VARIANTS = ["", "alternative composition, different camera angle", "another realistic shot, cleaner simple framing", "wider establishing shot", "tighter close-up detail"];
   const buildPrompt = (v: string) => [base, contextAnchor, style, realism, noText, v].filter(Boolean).join(", ");
   const aspect = aiAspect(resolution);
   const gateQuery = visualPromptToQuery(beat.visualQuery || beat.text) || base;
-  const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "80")));
-  const maxAttempts = Math.max(1, Math.min(3, Number(getSetting("AI_REGEN_ATTEMPTS") || "2")));
+  const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "85")));
+  // Regenerate until the image clears the threshold, capped so an impossible
+  // scene can't loop forever (then the best of the attempts is kept).
+  const maxAttempts = Math.max(1, Math.min(8, Number(getSetting("AI_REGEN_ATTEMPTS") || "5")));
 
   if (provider === "kie") {
     const media = (getSetting("KIE_AI_MEDIA") || "image").toLowerCase();
@@ -729,7 +731,7 @@ async function acquireAi(
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const tmpImg = path.join(os.tmpdir(), `kie_${runId.slice(0, 8)}_${beat.index}_${attempt}.png`);
       try {
-        const url = await generateImageUrl(runId, buildPrompt(VARIANTS[attempt] || ""), aspect);
+        const url = await generateImageUrl(runId, buildPrompt(VARIANTS[attempt % VARIANTS.length]), aspect);
         await downloadKie(url, tmpImg);
       } catch (e) {
         log(runId, "debug", `Beat ${beat.index}: AI image gen failed (${(e as Error).message.slice(0, 80)})`, { stage: "visual" });

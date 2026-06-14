@@ -152,13 +152,13 @@ export const ALL_GROUPS: Group[] = [
       },
       {
         key: "REAL_MATCH_THRESHOLD",
-        desc: "Relevance bar (0–100) applied to BOTH real footage and AI images. Gemini-vision looks at each candidate and scores its fit to the scene + the whole-video topic. Real clips below the bar fall through to other sources then to AI; AI images below the bar are regenerated (see AI_REGEN_ATTEMPTS). Requires GOOGLE_API_KEY. Higher = stricter.",
-        examples: "80 = precise (default)  ·  85 = strict  ·  0 = off (accept any match)",
+        desc: "Relevance bar (0–100) applied to BOTH real footage and AI images. Gemini-vision looks at each candidate and scores its fit to the scene + the whole-video topic. Real clips below the bar fall through to other sources then to AI; AI images below the bar are regenerated until one clears the bar (up to AI_REGEN_ATTEMPTS). Requires GOOGLE_API_KEY. Higher = stricter & slower.",
+        examples: "85 = strict (default)  ·  75 = balanced  ·  0 = off (accept any match)",
       },
       {
         key: "AI_REGEN_ATTEMPTS",
-        desc: "How many times an AI-generated image may be regenerated when it scores below REAL_MATCH_THRESHOLD (too off-topic, low quality, or has baked-in text). The best of the attempts is kept. 1 = never regenerate.",
-        examples: "2 = default  ·  3 = try harder (slower/costlier)  ·  1 = off",
+        desc: "Max times an AI image is regenerated while it scores below REAL_MATCH_THRESHOLD (off-topic, low quality, or baked-in text). It keeps going until one clears the bar, up to this cap; if the cap is hit the best attempt is kept. Higher = better quality but slower/costlier.",
+        examples: "5 = default (try until it matches)  ·  3 = faster  ·  1 = off (no regeneration)",
       },
       {
         key: "YT_DLP_ENABLED",
