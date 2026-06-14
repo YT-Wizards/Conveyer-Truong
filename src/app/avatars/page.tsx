@@ -46,12 +46,16 @@ export default function AvatarsPage() {
     : tr("Préparation…", "Preparing…");
 
   const load = useCallback(async () => {
+    // Never clear the list on a transient error — a momentary fetch failure used
+    // to blank the grid and read as "my avatars disappeared". Only replace it
+    // when the API actually returns an array.
     try {
       const r = await fetch("/api/avatars");
-      const j = r.ok ? await r.json() : [];
-      setAvatars(Array.isArray(j) ? j : []);
+      if (!r.ok) return;
+      const j = await r.json();
+      if (Array.isArray(j)) setAvatars(j);
     } catch {
-      setAvatars([]);
+      /* keep the current list */
     }
   }, []);
 

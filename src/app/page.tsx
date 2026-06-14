@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useT } from "./_i18n";
@@ -23,6 +23,8 @@ interface Channel {
 }
 type VisualMode = "ai" | "real" | "mix";
 
+const DRAFT_KEY = "fvg.createDraft";
+
 export default function CreerVideoPage() {
   const router = useRouter();
   const tr = useT();
@@ -38,20 +40,53 @@ export default function CreerVideoPage() {
   const [avatarPercent, setAvatarPercent] = useState(15);
   const [visualPrompt, setVisualPrompt] = useState("");
   const [busy, setBusy] = useState(false);
+  // Whether a saved draft already chose the avatar — so the avatars fetch below
+  // doesn't auto-select the first one over the user's restored choice.
+  const draftChoseAvatar = useRef(false);
+  const restored = useRef(false);
+
+  // Restore an in-progress draft when returning to this page (navigating to
+  // another tab and back used to wipe everything the user had typed).
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(DRAFT_KEY);
+      if (!raw) { restored.current = true; return; }
+      const d = JSON.parse(raw);
+      if (typeof d.title === "string") setTitle(d.title);
+      if (typeof d.script === "string") setScript(d.script);
+      if (d.channelId === null || typeof d.channelId === "number") setChannelId(d.channelId);
+      if (d.avatarId === null || typeof d.avatarId === "number") { setAvatarId(d.avatarId); draftChoseAvatar.current = true; }
+      if (d.visualMode === "ai" || d.visualMode === "real" || d.visualMode === "mix") setVisualMode(d.visualMode);
+      if (Number.isFinite(d.realPercent)) setRealPercent(d.realPercent);
+      if (Number.isFinite(d.secondsPerVisual)) setSecondsPerVisual(d.secondsPerVisual);
+      if (Number.isFinite(d.avatarPercent)) setAvatarPercent(d.avatarPercent);
+      if (typeof d.visualPrompt === "string") setVisualPrompt(d.visualPrompt);
+    } catch { /* ignore corrupt draft */ }
+    restored.current = true;
+  }, []);
+
+  // Persist the draft as the user edits (skipped until the restore pass ran, so
+  // we never overwrite a saved draft with the initial empty state).
+  useEffect(() => {
+    if (!restored.current) return;
+    try {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ title, script, channelId, avatarId, visualMode, realPercent, secondsPerVisual, avatarPercent, visualPrompt }));
+    } catch { /* quota / private mode */ }
+  }, [title, script, channelId, avatarId, visualMode, realPercent, secondsPerVisual, avatarPercent, visualPrompt]);
 
   useEffect(() => {
     fetch("/api/avatars")
-      .then((r) => (r.ok ? r.json() : []))
-      .then((rows: AvatarLite[]) => {
-        const list = Array.isArray(rows) ? rows : [];
-        setAvatars(list);
-        const firstReady = list.find((a) => a.status === "ready");
-        if (firstReady) setAvatarId(firstReady.id);
+      .then((r) => (r.ok ? r.json() : null))
+      .then((rows: AvatarLite[] | null) => {
+        if (!Array.isArray(rows)) return; // transient error → keep what we have
+        setAvatars(rows);
+        const firstReady = rows.find((a) => a.status === "ready");
+        if (firstReady && !draftChoseAvatar.current) setAvatarId(firstReady.id);
       })
       .catch(() => {});
     fetch("/api/channels")
-      .then((r) => (r.ok ? r.json() : []))
-      .then((rows: Channel[]) => setChannels(Array.isArray(rows) ? rows : []))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((rows: Channel[] | null) => { if (Array.isArray(rows)) setChannels(rows); })
       .catch(() => {});
   }, []);
 
@@ -65,7 +100,6 @@ export default function CreerVideoPage() {
     if (ch.avatar_id) setAvatarId(ch.avatar_id);
   }
 
-  const readyAvatars = avatars.filter((a) => a.status === "ready");
   const preparing = avatars.filter((a) => a.status === "pending" || a.status === "training");
   const wordCount = script.trim() ? script.trim().split(/\s+/).length : 0;
 
@@ -95,6 +129,7 @@ export default function CreerVideoPage() {
         alert(`${tr("Impossible de démarrer la vidéo", "Couldn't start the video")} :\n\n${j.error || r.statusText}`);
         return;
       }
+      try { localStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
       router.push(`/runs/${j.id}`);
     } finally {
       setBusy(false);
@@ -164,7 +199,13 @@ export default function CreerVideoPage() {
           <label className="label">{tr("Avatar", "Avatar")}</label>
           <select className="input" value={avatarId ?? ""} onChange={(e) => setAvatarId(e.target.value === "" ? null : Number(e.target.value))}>
             <option value="">{tr("Aucun — sans visage (b-roll uniquement)", "None — faceless (b-roll only)")}</option>
-            {readyAvatars.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            {/* Show ALL saved avatars so they're visibly "there"; non-ready ones
+                are disabled with their status so it's clear why they can't be used yet. */}
+            {avatars.map((a) => (
+              <option key={a.id} value={a.id} disabled={a.status !== "ready"}>
+                {a.name}{a.status !== "ready" ? ` — ${a.status === "error" ? tr("erreur", "error") : tr("préparation…", "preparing…")}` : ""}
+              </option>
+            ))}
           </select>
           <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
             {preparing.length > 0 && `${preparing.length} ${tr("avatar(s) en préparation", "avatar(s) preparing")} · `}
