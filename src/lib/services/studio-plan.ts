@@ -140,8 +140,10 @@ async function planVisualQueries(
     `For EACH line return BOTH:\n` +
     `- "visual_query": 3-9 words of concrete nouns/actions that LITERALLY depict what this line says. ` +
     `Style/region guidance above only flavors HOW it looks — it must never replace WHAT the line is about.\n` +
-    `- "ai_prompt": a 30-60 word cinematic image-generation prompt for the same line (subject, setting, composition, ` +
-    `lighting, camera movement feel), consistent with the overall context and style, photorealistic, and with NO on-screen text.\n\n` +
+    `- "ai_prompt": a 30-60 word PHOTOREALISTIC, real-world documentary image-generation prompt for the same line ` +
+    `(concrete subject, real setting, composition, lighting), consistent with the overall video topic above. ` +
+    `It must depict a believable real photograph — NEVER fantasy, sci-fi, surreal, abstract, magical or artistic imagery, ` +
+    `even if the sentence is metaphorical (translate metaphors into a literal real-world object/scene). NO on-screen text.\n\n` +
     `Return STRICTLY a JSON array, one object per line IN ORDER: {"index": <int>, "visual_query": "<string>", "ai_prompt": "<string>"}. No markdown.`;
   // Gemini under load returns 503 ("high demand") — retry with backoff, then
   // once on a fallback model, before giving up to the keyword fallback. A failed

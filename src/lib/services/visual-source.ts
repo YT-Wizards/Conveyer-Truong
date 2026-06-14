@@ -623,16 +623,25 @@ async function acquireAi(
   beatDurSec: number,
   outPath: string,
   aiStyle?: string,
-  resolution?: string
+  resolution?: string,
+  videoContext?: string
 ): Promise<VisualResult> {
   const provider = (getSetting("AI_PROVIDER") || "kie").toLowerCase();
   const style = (aiStyle ?? getSetting("AI_IMAGE_STYLE")) || "";
   // Suppress baked-in captions/labels that nano-banana/Veo tend to render.
   const noText = "no text, no captions, no subtitles, no words, no letters, no watermark, no logo";
+  // Anchor the generation to the WHOLE video's topic, not just this sentence —
+  // an abstract per-scene prompt was producing off-topic art (e.g. a fantasy
+  // mage for a laundry-detergent video). Plus hard quality + realism negatives.
+  const topic = (videoContext || "").trim().slice(0, 160);
+  const contextAnchor = topic ? `in a documentary about: ${topic}` : "";
+  const realism =
+    "photorealistic, real-world, high quality, sharp focus, high resolution, natural lighting, documentary photography. " +
+    "NOT fantasy, NOT sci-fi, NOT surreal, NOT abstract, NOT digital art, NOT illustration, NOT 3D render, no glowing magic, no neon";
   // Prefer the rich Gemini-written generation prompt for this beat; fall back to
   // the short stock query (raw narration only as a last resort — models tend to
   // render it as on-screen text).
-  const prompt = [beat.aiPrompt || beat.visualQuery || beat.text, style, noText].filter(Boolean).join(", ");
+  const prompt = [beat.aiPrompt || beat.visualQuery || beat.text, contextAnchor, style, realism, noText].filter(Boolean).join(", ");
   const aspect = aiAspect(resolution);
 
   if (provider === "kie") {
@@ -688,5 +697,5 @@ export async function acquireVisual(
     if (real) return real;
     log(runId, "warn", `Beat ${beat.index}: no ≥80% real match after 3 attempts — generating with AI`, { stage: "visual" });
   }
-  return acquireAi(runId, beat, beatDurSec, outPath, opts.aiStyle, opts.resolution);
+  return acquireAi(runId, beat, beatDurSec, outPath, opts.aiStyle, opts.resolution, opts.videoContext);
 }
