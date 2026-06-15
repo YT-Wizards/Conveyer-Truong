@@ -338,6 +338,24 @@ export function seedDefaults() {
   }
   forceVideoOnlyMode();
   clearStaleAvatarBackground();
+  bumpStaleRegenAttempts();
+}
+
+/**
+ * One-time migration: v0.3.3 seeded AI_REGEN_ATTEMPTS="2" into existing DBs.
+ * v0.3.4 raised the default to 5 ("regenerate until it matches"), but updates
+ * never overwrite saved values, so users stayed on 2 (only one regeneration).
+ * Bump that exact legacy "2" to "5" once; a value the user chose themselves
+ * later is left alone (this runs only if the migration flag is unset).
+ */
+function bumpStaleRegenAttempts() {
+  const flag = getStmt.get("_migration_regen_bump_v034") as { value: string } | undefined;
+  if (flag?.value === "1") return;
+  const row = getStmt.get("AI_REGEN_ATTEMPTS") as { value: string } | undefined;
+  if (row && row.value.trim() === "2") {
+    upsertStmt.run("AI_REGEN_ATTEMPTS", "5");
+  }
+  upsertStmt.run("_migration_regen_bump_v034", "1");
 }
 
 /**
