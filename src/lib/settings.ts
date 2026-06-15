@@ -110,6 +110,7 @@ export const SETTING_KEYS = [
   "AVATAR_CONCURRENCY",        // parallel HeyGen avatar-clip jobs (default 2)
   "YT_DLP_ENABLED",            // "1" to allow the yt-dlp YouTube source (OFF by default — copyright risk)
   "YT_DLP_PATH",               // path to yt-dlp(.exe) if not on PATH
+  "YT_DLP_CC_ONLY",            // "1" (default) = only use Creative-Commons-licensed YouTube videos (reuse allowed). "0" = any (your risk).
 
   // ── AI provider (kie.ai nano-banana/Veo, or 69labs Grok) ──────────
   "AI_PROVIDER",               // kie | 69labs — engine for AI b-roll + avatar-from-text image
@@ -304,6 +305,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   AVATAR_CONCURRENCY: "2",
   YT_DLP_ENABLED: "",
   YT_DLP_PATH: "",
+  YT_DLP_CC_ONLY: "1",
 
   // AI provider
   AI_PROVIDER: "kie",

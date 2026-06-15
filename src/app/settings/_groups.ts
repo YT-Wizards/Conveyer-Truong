@@ -181,6 +181,12 @@ export const ALL_GROUPS: Group[] = [
         desc: "Path to yt-dlp(.exe) if it isn't on your system PATH. Only used when the YouTube source is enabled.",
         examples: "C:\\tools\\yt-dlp.exe",
       },
+      {
+        key: "YT_DLP_CC_ONLY",
+        desc: "Only use Creative-Commons-licensed YouTube videos (the uploader explicitly allowed reuse) — much lower copyright / Content-ID risk. Strongly recommended ON. Turn off only if you have your own rights/fair-use grounds. CC clips still require attribution (add the source link in your description).",
+        examples: "1 = Creative Commons only (default, recommended)  ·  0 = any video (your risk)",
+        options: ["1", "0"],
+      },
     ],
   },
   {

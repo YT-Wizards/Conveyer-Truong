@@ -354,10 +354,31 @@ function configuredProviders(): string[] {
 }
 
 /**
+ * Read a YouTube video's license via yt-dlp metadata (no download). Returns true
+ * only for Creative Commons ("reuse allowed"). Used to keep the YouTube source to
+ * CC-licensed clips by default, which the uploader explicitly allowed others to
+ * reuse — dramatically lower Content-ID / copyright risk than arbitrary videos.
+ */
+function youtubeIsCC(bin: string, id: string): boolean {
+  const r = spawnSync(
+    bin,
+    ["--dump-json", "--skip-download", "--no-warnings", "--no-playlist", `https://www.youtube.com/watch?v=${id}`],
+    { encoding: "utf8", timeout: 45000, maxBuffer: 32 * 1024 * 1024 }
+  );
+  if (r.status !== 0 || !r.stdout) return false;
+  try {
+    const j = JSON.parse(r.stdout) as { license?: string | null };
+    return /creative commons/i.test(j.license ?? "");
+  } catch {
+    return false;
+  }
+}
+
+/**
  * yt-dlp YouTube source — OPT-IN and OFF by default (copyright / ToS risk).
  * Only runs when YT_DLP_ENABLED = "1" AND "youtube" is in FOOTAGE_SOURCES.
- * Searches without an API key (ytsearch), then downloads a beat-length segment.
- * The operator is responsible for the legality of anything published.
+ * By default (YT_DLP_CC_ONLY="1") only Creative-Commons clips are used — the
+ * uploader allowed reuse. The operator is responsible for what they publish.
  */
 async function acquireYouTube(
   runId: string,
@@ -367,12 +388,17 @@ async function acquireYouTube(
   usedIds: Set<string>
 ): Promise<VisualResult | null> {
   const bin = getSetting("YT_DLP_PATH") || "yt-dlp";
+  const ccOnly = getSetting("YT_DLP_CC_ONLY") !== "0";
   const need = Math.ceil(beatDurSec) + 1;
 
-  // 1. Search (metadata only, no download).
+  // 1. Search (metadata only, no download). Pull more when CC-only since most
+  // get filtered out. The `sp` token is YouTube's "Creative Commons" filter.
+  const searchTarget = ccOnly
+    ? `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=EgIwAQ%3D%3D`
+    : `ytsearch12:${query}`;
   const search = spawnSync(
     bin,
-    [`ytsearch8:${query}`, "--dump-json", "--flat-playlist", "--no-warnings"],
+    [searchTarget, "--dump-json", "--flat-playlist", "--no-warnings", "--playlist-end", "12"],
     { encoding: "utf8", timeout: 60000, maxBuffer: 32 * 1024 * 1024 }
   );
   if (search.status !== 0 || !search.stdout) {
@@ -393,8 +419,16 @@ async function acquireYouTube(
     .filter((c) => (c.duration == null ? true : c.duration >= need && c.duration <= 3600));
 
   // 2. Download a beat-length segment from a mid offset (skip intros).
-  for (const c of candidates.slice(0, 3)) {
+  let checked = 0;
+  for (const c of candidates) {
+    if (checked >= 3) break;
     usedIds.add(`youtube:${c.id}`);
+    // Authoritative CC guard: verify the actual license before downloading.
+    if (ccOnly && !youtubeIsCC(bin, c.id)) {
+      log(runId, "debug", `Beat: YouTube ${c.id} not Creative-Commons — skipping`, { stage: "visual" });
+      continue;
+    }
+    checked++;
     const start = c.duration && c.duration > 20 ? 8 : 0;
     const dl = spawnSync(
       bin,
@@ -410,12 +444,15 @@ async function acquireYouTube(
       { encoding: "utf8", timeout: 180000, maxBuffer: 16 * 1024 * 1024 }
     );
     if (dl.status === 0 && fs.existsSync(outPath) && fs.statSync(outPath).size > 0) {
-      log(runId, "info", `Beat: YouTube clip via yt-dlp (${c.id}, ${query})`, { stage: "visual" });
+      log(runId, "info", `Beat: YouTube clip via yt-dlp (${c.id}${ccOnly ? ", CC" : ""}, ${query})`, { stage: "visual" });
       return {
         path: outPath,
         kind: "video",
         provider: "youtube",
-        attribution: { sourceUrl: `https://www.youtube.com/watch?v=${c.id}`, license: "YouTube (user responsibility)" },
+        attribution: {
+          sourceUrl: `https://www.youtube.com/watch?v=${c.id}`,
+          license: ccOnly ? "YouTube Creative Commons (attribution required)" : "YouTube (user responsibility)",
+        },
       };
     }
   }
