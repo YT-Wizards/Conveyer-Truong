@@ -244,6 +244,7 @@ const PROVIDERS: Record<string, (q: string, runId: string, minDurSec?: number) =
   openverse: (q) => openverseSearch(q),
   wikimedia: (q) => wikimediaSearch(q),
   archive: (q) => archiveSearch(q),
+  web: (q) => googleCseSearch(q),
 };
 
 async function safe<T>(p: Promise<T[]>): Promise<T[]> {
@@ -304,6 +305,43 @@ async function archiveSearch(query: string): Promise<ProviderHit[]> {
     }
   }
   return hits;
+}
+
+/**
+ * Web-wide image search via Google Programmable Search (Custom Search JSON API).
+ * Opt-in "web" source: needs GOOGLE_CSE_KEY + GOOGLE_CSE_CX (a search engine with
+ * Image search enabled). Returns real photos from across the web — the broadest
+ * still-image pool — each scored by the same vision pass. Free tier is 100
+ * queries/day, then paid; returns [] when not configured.
+ */
+async function googleCseSearch(query: string): Promise<ProviderHit[]> {
+  const key = getSetting("GOOGLE_CSE_KEY");
+  const cx = getSetting("GOOGLE_CSE_CX");
+  if (!key || !cx) return [];
+  const url = new URL("https://www.googleapis.com/customsearch/v1");
+  url.searchParams.set("key", key);
+  url.searchParams.set("cx", cx);
+  url.searchParams.set("q", query.slice(0, 120));
+  url.searchParams.set("searchType", "image");
+  url.searchParams.set("num", "8");
+  url.searchParams.set("safe", "active");
+  url.searchParams.set("imgSize", "large");
+  const resp = await fetch(url, { headers: { "User-Agent": UA } });
+  if (!resp.ok) throw new Error(`Google CSE ${resp.status}`);
+  const data = (await resp.json()) as {
+    items?: { link?: string; mime?: string; image?: { thumbnailLink?: string; contextLink?: string } }[];
+  };
+  return (data.items ?? [])
+    .filter((it) => it.link && /^image\//.test(it.mime ?? "image/"))
+    .map((it, i): ProviderHit => ({
+      kind: "image",
+      url: it.link as string,
+      dedupeId: `web:${(it.link as string).slice(0, 80)}:${i}`,
+      thumbUrl: it.image?.thumbnailLink || it.link,
+      author: null,
+      sourceUrl: it.image?.contextLink,
+      license: "Web (user responsibility)",
+    }));
 }
 
 function configuredProviders(): string[] {
@@ -563,13 +601,76 @@ async function materialize(
   return { path: outPath, kind: "image", provider: hit.provider ?? "real", attribution: hit };
 }
 
+function ffmpegBinPath(): string {
+  return getSetting("FFMPEG_PATH") || "ffmpeg";
+}
+
+/** Grab a representative frame (~1s in) from a clip for vision scoring. */
+function extractFrame(clipPath: string, outJpg: string): boolean {
+  const r = spawnSync(ffmpegBinPath(), ["-ss", "1", "-i", clipPath, "-frames:v", "1", "-q:v", "3", "-y", outJpg], {
+    stdio: "ignore",
+    timeout: 30000,
+  });
+  return r.status === 0 && fs.existsSync(outJpg) && fs.statSync(outJpg).size > 0;
+}
+
+/**
+ * Opt-in YouTube clip fallback (yt-dlp). Downloads a beat-length segment, scores
+ * one of its frames with the same vision pass (relevance to the scene + overall
+ * topic, and rejecting on-screen text per the fair-use "no text" rule), and uses
+ * it only if it clears the threshold. The user is responsible for the legality
+ * of anything published (copyright / monetization can't be detected here).
+ * Returns null when disabled, yt-dlp is missing, or nothing clean matched.
+ */
+async function youtubeScoredFallback(
+  runId: string,
+  beat: Beat,
+  query: string,
+  beatDurSec: number,
+  outPath: string,
+  usedIds: Set<string>,
+  videoContext: string | undefined,
+  threshold: number
+): Promise<VisualResult | null> {
+  if (getSetting("YT_DLP_ENABLED") !== "1" || !configuredProviders().includes("youtube")) return null;
+  const tmpClip = path.join(os.tmpdir(), `yt_${runId.slice(0, 8)}_${beat.index}.mp4`);
+  let res: VisualResult | null = null;
+  try {
+    res = await acquireYouTube(runId, query, beatDurSec, tmpClip, usedIds);
+  } catch (e) {
+    log(runId, "debug", `Beat ${beat.index}: youtube fetch failed (${(e as Error).message.slice(0, 100)})`, { stage: "visual" });
+    return null;
+  }
+  if (!res) return null;
+
+  const frame = `${tmpClip}.jpg`;
+  let score = 100;
+  if (extractFrame(tmpClip, frame)) {
+    score = await scoreLocalImage(runId, beat.index, query, beat.text, videoContext, frame);
+    try { fs.unlinkSync(frame); } catch {}
+  }
+  if (score < threshold) {
+    log(runId, "info", `Beat ${beat.index}: YouTube clip scored ${score}% (<${threshold}) — skipping, generating with AI`, { stage: "visual" });
+    try { fs.unlinkSync(tmpClip); } catch {}
+    return null;
+  }
+  try {
+    fs.renameSync(tmpClip, outPath);
+  } catch {
+    fs.copyFileSync(tmpClip, outPath);
+    try { fs.unlinkSync(tmpClip); } catch {}
+  }
+  log(runId, "info", `Beat ${beat.index}: real video via YouTube — match ${score}%`, { stage: "visual" });
+  return { path: outPath, kind: "video", provider: "youtube", attribution: res.attribution };
+}
+
 /**
  * Real footage, best-of-all-sources. For up to 3 attempts (exact query, then two
  * broader searches) it gathers candidates from EVERY enabled source into one
  * pool and asks Gemini-vision to pick the single best match for the scene AND
  * the overall video context. The winner is used only if it clears
- * REAL_MATCH_THRESHOLD; otherwise the next attempt runs, then the caller falls
- * back to AI. (Source order/"priority" no longer matters — the best wins.)
+ * REAL_MATCH_THRESHOLD; otherwise the next attempt runs, a YouTube clip is tried,
+ * then the caller falls back to AI. (Source order/"priority" no longer matters.)
  */
 async function acquireReal(
   runId: string,
@@ -583,16 +684,6 @@ async function acquireReal(
   const query = visualPromptToQuery(beat.visualQuery || beat.text);
   if (!query) return null;
   const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "85")));
-
-  // Opt-in YouTube source is download-only (no preview to score) — try it first.
-  if (getSetting("YT_DLP_ENABLED") === "1" && configuredProviders().includes("youtube")) {
-    try {
-      const yt = await acquireYouTube(runId, query, beatDurSec, outPath, usedIds);
-      if (yt) return yt;
-    } catch {
-      /* fall through to the scored pool */
-    }
-  }
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const searchQuery = broadenQuery(query, attempt);
@@ -618,6 +709,14 @@ async function acquireReal(
       }
     }
   }
+
+  // YouTube clip fallback (opt-in) — real MOVING footage when stock/web stills
+  // didn't clear the bar, BEFORE giving up to AI. The clip's own frame is scored
+  // by the same vision pass (relevance + reject on-screen text), so a clip is
+  // only used if it actually matches and is clean.
+  const yt = await youtubeScoredFallback(runId, beat, query, beatDurSec, outPath, usedIds, videoContext, threshold);
+  if (yt) return yt;
+
   return null;
 }
 

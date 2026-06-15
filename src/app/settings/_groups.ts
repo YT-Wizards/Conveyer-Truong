@@ -145,6 +145,16 @@ export const ALL_GROUPS: Group[] = [
         examples: "Leave empty to use Openverse anonymously",
       },
       {
+        key: "GOOGLE_CSE_KEY",
+        desc: "Google Programmable Search API key — enables the 'Web (Google)' footage source (web-wide image search for any topic). Get a key at console.cloud.google.com (enable 'Custom Search API'). Free 100 searches/day, then paid.",
+        examples: "AIza…  ·  leave empty to disable web search",
+      },
+      {
+        key: "GOOGLE_CSE_CX",
+        desc: "Google Programmable Search engine id (cx) for the 'Web (Google)' source. Create one at programmablesearchengine.google.com, set it to search the entire web, and turn ON Image search. Paste the 'Search engine ID' here.",
+        examples: "e.g. a1b2c3d4e5f6g7h8i",
+      },
+      {
         key: "STOCK_FOOTAGE_ORIENTATION",
         desc: "Orientation to request — landscape for 16:9, portrait for 9:16 shorts.",
         examples: "landscape / portrait / square",

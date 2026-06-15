@@ -103,6 +103,8 @@ export const SETTING_KEYS = [
   "AI_REGEN_ATTEMPTS",         // 1–3. AI images are scored like real footage; below REAL_MATCH_THRESHOLD they regenerate up to this many tries (default 2). 1 = off.
   "PIXABAY_API_KEY",           // Pixabay (images + videos). Free, no attribution.
   "OPENVERSE_TOKEN",           // Optional Openverse bearer token for higher rate limits
+  "GOOGLE_CSE_KEY",            // Google Programmable Search (Custom Search JSON API) key — web image search ("web" source)
+  "GOOGLE_CSE_CX",             // Google Programmable Search engine id (cx) — must have Image search ON
   "AVATAR_BACKGROUND",         // HeyGen avatar background color (hex) + placeholder color
   "VISUAL_CONCURRENCY",        // parallel b-roll fetch/gen jobs (default 3)
   "AVATAR_CONCURRENCY",        // parallel HeyGen avatar-clip jobs (default 2)
@@ -289,12 +291,14 @@ export const DEFAULTS: Record<SettingKey, string> = {
   AVATAR_SYNC_OFFSET_MS: "0",
   REAL_RATIO_PERCENT: "50",
   VISUAL_MODE: "mix",
-  FOOTAGE_SOURCES: "pexels,pixabay,openverse,wikimedia",
+  FOOTAGE_SOURCES: "pexels,pixabay,openverse,wikimedia,archive,web",
   REAL_MATCH_THRESHOLD: "85",
   VISION_MATCH_MODEL: "",
   AI_REGEN_ATTEMPTS: "5",
   PIXABAY_API_KEY: "",
   OPENVERSE_TOKEN: "",
+  GOOGLE_CSE_KEY: "",
+  GOOGLE_CSE_CX: "",
   AVATAR_BACKGROUND: "",
   VISUAL_CONCURRENCY: "3",
   AVATAR_CONCURRENCY: "2",

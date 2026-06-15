@@ -39,6 +39,8 @@ export default function ParametresPage() {
     { id: "openverse", label: "Openverse" },
     { id: "wikimedia", label: "Wikimedia" },
     { id: "archive", label: "Archive.org" },
+    { id: "web", label: "Web (Google)" },
+    { id: "youtube", label: "YouTube (clips)" },
   ];
   const footageList = (): string[] => {
     const raw = val("FOOTAGE_SOURCES") || "pexels,pixabay,openverse,wikimedia";
