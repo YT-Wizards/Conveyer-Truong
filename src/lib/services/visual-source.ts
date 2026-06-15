@@ -60,11 +60,23 @@ function orientationSetting(): Orientation {
 }
 
 async function downloadToFile(url: string, outPath: string, headers?: Record<string, string>): Promise<void> {
-  const resp = await fetch(url, headers ? { headers } : undefined);
-  if (!resp.ok) throw new Error(`download ${resp.status}: ${url.slice(0, 120)}`);
-  const buf = Buffer.from(await resp.arrayBuffer());
-  if (buf.byteLength === 0) throw new Error(`empty download: ${url.slice(0, 120)}`);
-  fs.writeFileSync(outPath, buf);
+  // Retry on rate-limit / transient server errors with backoff. Wikimedia
+  // (upload.wikimedia.org) 429s aggressively under the parallel beat load, which
+  // used to throw away high-scoring matches; a short backoff usually clears it.
+  let lastErr = "";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 1200 * attempt));
+    const resp = await fetch(url, headers ? { headers } : undefined);
+    if (resp.ok) {
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (buf.byteLength === 0) throw new Error(`empty download: ${url.slice(0, 120)}`);
+      fs.writeFileSync(outPath, buf);
+      return;
+    }
+    lastErr = `download ${resp.status}: ${url.slice(0, 120)}`;
+    if (resp.status !== 429 && resp.status < 500) break; // not transient → stop
+  }
+  throw new Error(lastErr);
 }
 
 const UA = "FacelessVideoGenerator/0.1 (local video tool; contact: operator)";
@@ -470,11 +482,11 @@ async function scoreAndPick(
   sceneText: string,
   videoContext: string | undefined,
   pool: ProviderHit[]
-): Promise<{ hit: ProviderHit; score: number } | null> {
-  if (pool.length === 0) return null;
+): Promise<{ hit: ProviderHit; score: number }[]> {
+  if (pool.length === 0) return [];
   const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "85")));
   const apiKey = getSetting("GOOGLE_API_KEY");
-  if (!apiKey || threshold <= 0) return { hit: pool[0], score: 100 }; // can't judge → accept best-effort
+  if (!apiKey || threshold <= 0) return pool.map((h) => ({ hit: h, score: 100 })); // can't judge → accept best-effort
 
   const thumbs = await Promise.all(pool.map((h) => (h.thumbUrl ? fetchThumb(h.thumbUrl) : Promise.resolve(null))));
 
@@ -522,10 +534,10 @@ async function scoreAndPick(
     const best = scored[0];
     const withThumbs = thumbs.filter(Boolean).length;
     log(runId, "debug", `Beat ${beatIndex}: scored ${pool.length} candidates (${withThumbs} with image) — best ${best ? best.score : "n/a"}/${threshold} (${best ? best.hit.provider : "—"})`, { stage: "visual" });
-    return best ?? { hit: pool[0], score: 0 };
+    return scored.length ? scored : pool.map((h) => ({ hit: h, score: 0 }));
   } catch (e) {
-    log(runId, "debug", `Beat ${beatIndex}: scoring failed (${(e as Error).message.slice(0, 80)}) — using first candidate`, { stage: "visual" });
-    return { hit: pool[0], score: 100 }; // fail-open
+    log(runId, "debug", `Beat ${beatIndex}: scoring failed (${(e as Error).message.slice(0, 80)}) — using candidates unscored`, { stage: "visual" });
+    return pool.map((h) => ({ hit: h, score: 100 })); // fail-open
   }
 }
 
@@ -589,15 +601,21 @@ async function acquireReal(
     }
     const pool = await gatherCandidates(runId, searchQuery, beatDurSec, usedIds);
     if (pool.length === 0) continue;
-    const best = await scoreAndPick(runId, beat.index, query, beat.text, videoContext, pool);
-    if (!best || best.score < threshold) continue;
-    usedIds.add(best.hit.dedupeId);
-    try {
-      const res = await materialize(runId, beat, best.hit, beatDurSec, outPath, resolution);
-      log(runId, "info", `Beat ${beat.index}: real ${res.kind} via ${best.hit.provider} — match ${best.score}% (${searchQuery})`, { stage: "visual" });
-      return res;
-    } catch (e) {
-      log(runId, "debug", `Beat ${beat.index}: best pick failed to download (${(e as Error).message.slice(0, 100)}) — retrying`, { stage: "visual" });
+    const scored = await scoreAndPick(runId, beat.index, query, beat.text, videoContext, pool);
+    // Try EVERY candidate that clears the bar, best first. A download failure
+    // (e.g. Wikimedia 429 rate-limit) used to discard a 95% match and fall
+    // straight to AI — now it just moves to the next passing candidate.
+    const passing = scored.filter((s) => s.score >= threshold);
+    for (const cand of passing) {
+      if (usedIds.has(cand.hit.dedupeId)) continue;
+      usedIds.add(cand.hit.dedupeId);
+      try {
+        const res = await materialize(runId, beat, cand.hit, beatDurSec, outPath, resolution);
+        log(runId, "info", `Beat ${beat.index}: real ${res.kind} via ${cand.hit.provider} — match ${cand.score}% (${searchQuery})`, { stage: "visual" });
+        return res;
+      } catch (e) {
+        log(runId, "debug", `Beat ${beat.index}: ${cand.hit.provider} ${cand.score}% failed to download (${(e as Error).message.slice(0, 80)}) — trying next candidate`, { stage: "visual" });
+      }
     }
   }
   return null;

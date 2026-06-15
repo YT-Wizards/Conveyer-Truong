@@ -1,6 +1,6 @@
 {
   "name": "faceless-video-generator",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "private": true,
   "description": "Local pipeline platform for avatar-fronted documentary YouTube videos — HeyGen photo avatar + ElevenLabs voiceover, illustrated with real internet footage / AI b-roll (Ken Burns on stills).",
   "scripts": {
