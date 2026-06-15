@@ -15,6 +15,7 @@ import {
 } from "./stock-footage";
 import type { Scene } from "./scene-split";
 import type { Beat } from "./studio-plan";
+import { DATA_DIR } from "../run-paths";
 
 /**
  * Visual source — produces ONE mp4 per visual beat.
@@ -353,6 +354,43 @@ function configuredProviders(): string[] {
   return list.length > 0 ? list : ["pexels", "pixabay", "openverse", "wikimedia"];
 }
 
+let ytDlpResolved: string | null | undefined;
+/**
+ * Locate yt-dlp, auto-downloading the standalone binary on first use so the
+ * non-technical operator doesn't have to install anything. Order: explicit
+ * YT_DLP_PATH → cached download → on PATH → fresh download to the data dir.
+ * Returns null if it can't be obtained (YouTube source then no-ops with a log).
+ */
+async function ensureYtDlp(runId: string): Promise<string | null> {
+  if (ytDlpResolved !== undefined) return ytDlpResolved;
+  const explicit = getSetting("YT_DLP_PATH");
+  if (explicit && fs.existsSync(explicit)) return (ytDlpResolved = explicit);
+
+  const isWin = process.platform === "win32";
+  const binDir = path.join(DATA_DIR, "bin");
+  const cached = path.join(binDir, isWin ? "yt-dlp.exe" : "yt-dlp");
+  if (fs.existsSync(cached)) return (ytDlpResolved = cached);
+
+  // Already on PATH?
+  const probe = spawnSync(isWin ? "yt-dlp.exe" : "yt-dlp", ["--version"], { stdio: "ignore", timeout: 15000 });
+  if (!probe.error && probe.status === 0) return (ytDlpResolved = isWin ? "yt-dlp.exe" : "yt-dlp");
+
+  // Download the standalone binary once.
+  const asset = isWin ? "yt-dlp.exe" : process.platform === "darwin" ? "yt-dlp_macos" : "yt-dlp";
+  const url = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${asset}`;
+  try {
+    fs.mkdirSync(binDir, { recursive: true });
+    log(runId, "info", "Downloading yt-dlp (one-time, for the YouTube source)…", { stage: "visual" });
+    await downloadToFile(url, cached);
+    if (!isWin) fs.chmodSync(cached, 0o755);
+    log(runId, "success", "yt-dlp ready", { stage: "visual" });
+    return (ytDlpResolved = cached);
+  } catch (e) {
+    log(runId, "warn", `Could not obtain yt-dlp (${(e as Error).message.slice(0, 100)}) — YouTube source disabled`, { stage: "visual" });
+    return (ytDlpResolved = null);
+  }
+}
+
 /**
  * Read a YouTube video's license via yt-dlp metadata (no download). Returns true
  * only for Creative Commons ("reuse allowed"). Used to keep the YouTube source to
@@ -387,7 +425,8 @@ async function acquireYouTube(
   outPath: string,
   usedIds: Set<string>
 ): Promise<VisualResult | null> {
-  const bin = getSetting("YT_DLP_PATH") || "yt-dlp";
+  const bin = await ensureYtDlp(runId);
+  if (!bin) return null;
   const ccOnly = getSetting("YT_DLP_CC_ONLY") !== "0";
   const need = Math.ceil(beatDurSec) + 1;
 
@@ -574,8 +613,10 @@ async function scoreAndPick(
         `THIS SCENE (narration): "${sceneText.slice(0, 240)}"\n` +
         `WANTED VISUAL: "${sceneQuery}"\n\n` +
         `Below are numbered candidates, each as a title line then its preview image. ` +
-        `For EACH, score 0-100 how well the IMAGE itself fits this scene AND stays consistent with the overall video topic ` +
-        `(100 = exactly the wanted subject and on-topic; 0 = wrong subject, wrong language/region, off-topic, or low quality). ` +
+        `For EACH, score 0-100 how well the IMAGE itself fits this scene AND belongs to the overall video topic.\n` +
+        `CRITICAL RULE: an image that merely LOOKS similar but belongs to a DIFFERENT real-world domain than the video topic is WRONG — score it 20 or below. ` +
+        `Example: for a laundry-detergent video, a bowl of food / whipped cream / baking ingredients, a random street, a person's face, or an unrelated product is OFF-TOPIC even if the colours or shapes match the wanted visual. ` +
+        `The subject must plausibly belong to THIS video's topic, not just resemble the words. 100 = exactly the wanted subject AND on-topic; 0 = wrong subject, wrong domain, wrong region, off-topic, or low quality. ` +
         `Judge what you actually SEE, not the title. Return STRICTLY JSON: [{"i":<int>,"score":<int>}]. No markdown.`,
     },
   ];
