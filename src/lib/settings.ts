@@ -30,7 +30,7 @@ export const SETTING_KEYS = [
 
   // ── Scene splitting (LLM) ─────────────────────────────────────────
   "SCENE_SPLIT_PROVIDER",    // google | anthropic
-  "SCENE_SPLIT_MODEL",       // e.g. gemini-flash-latest, claude-sonnet-4-6
+  "SCENE_SPLIT_MODEL",       // e.g. gemini-2.5-flash, claude-sonnet-4-6
 
   // ── Text-to-Speech ────────────────────────────────────────────────
   "TTS_PROVIDER",            // heygen (default) | 69labs | elevenlabs | openai | minimax
@@ -99,7 +99,8 @@ export const SETTING_KEYS = [
   "VISUAL_MODE",               // ai | real | mix — default visual source for new videos (default mix)
   "FOOTAGE_SOURCES",           // CSV priority list: pexels,pixabay,openverse,wikimedia
   "REAL_MATCH_THRESHOLD",      // 0–100. >0 = Gemini scores how well each stock hit matches the query; hits below the bar are skipped (falls back to AI). 0 = off.
-  "VISION_MATCH_MODEL",        // Gemini model used to visually score footage candidates (vision). Empty = SCENE_SPLIT_MODEL / gemini-flash-latest.
+  "AI_MATCH_THRESHOLD",        // 0–100. Early-exit bar for AI image regeneration. Empty = REAL_MATCH_THRESHOLD / 75. (AI typically scores 68–78, so a lower bar avoids wasted regens.)
+  "VISION_MATCH_MODEL",        // Gemini model used to visually score footage candidates (vision). Empty = SCENE_SPLIT_MODEL / gemini-2.5-flash.
   "AI_REGEN_ATTEMPTS",         // 1–3. AI images are scored like real footage; below REAL_MATCH_THRESHOLD they regenerate up to this many tries (default 2). 1 = off.
   "PIXABAY_API_KEY",           // Pixabay (images + videos). Free, no attribution.
   "OPENVERSE_TOKEN",           // Optional Openverse bearer token for higher rate limits
@@ -223,7 +224,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
 
   // Scene split
   SCENE_SPLIT_PROVIDER: "google",
-  SCENE_SPLIT_MODEL: "gemini-flash-latest",
+  SCENE_SPLIT_MODEL: "gemini-2.5-flash",
 
   // TTS — Conveyer Grok defaults to HeyGen (Miguel's VA voices live there).
   // Switch to 69labs/elevenlabs/openai via /settings if needed.
@@ -294,6 +295,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   VISUAL_MODE: "mix",
   FOOTAGE_SOURCES: "pexels,pixabay,openverse,wikimedia,archive,web",
   REAL_MATCH_THRESHOLD: "85",
+  AI_MATCH_THRESHOLD: "75",
   VISION_MATCH_MODEL: "",
   AI_REGEN_ATTEMPTS: "5",
   PIXABAY_API_KEY: "",
@@ -345,6 +347,7 @@ export function seedDefaults() {
   forceVideoOnlyMode();
   clearStaleAvatarBackground();
   bumpStaleRegenAttempts();
+  migrateStaleSceneSplitModel();
 }
 
 /**
@@ -362,6 +365,23 @@ function bumpStaleRegenAttempts() {
     upsertStmt.run("AI_REGEN_ATTEMPTS", "5");
   }
   upsertStmt.run("_migration_regen_bump_v034", "1");
+}
+
+/**
+ * One-time migration: early builds seeded SCENE_SPLIT_MODEL="gemini-flash-latest",
+ * an unstable rolling alias that frequently 503s ("model experiencing high load").
+ * Updating the app never overwrites existing DB rows, so rewrite that exact legacy
+ * value to the pinned "gemini-2.5-flash" once; a model the user chose themselves
+ * later is left alone (this runs only if the migration flag is unset).
+ */
+function migrateStaleSceneSplitModel() {
+  const flag = getStmt.get("_migration_scene_split_model_v1") as { value: string } | undefined;
+  if (flag?.value === "1") return;
+  const row = getStmt.get("SCENE_SPLIT_MODEL") as { value: string } | undefined;
+  if (row && row.value.trim() === "gemini-flash-latest") {
+    upsertStmt.run("SCENE_SPLIT_MODEL", "gemini-2.5-flash");
+  }
+  upsertStmt.run("_migration_scene_split_model_v1", "1");
 }
 
 /**

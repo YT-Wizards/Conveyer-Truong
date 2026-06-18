@@ -335,12 +335,55 @@ export async function downloadPexelsVideo(
  * better with shorter natural-language queries, so we trim to ~18 words and
  * strip punctuation.
  */
+// Negation markers open a clause describing what should NOT be in frame. Stock
+// search has no concept of negation — it matches the keywords, so a phrase like
+// "turbine ventilator spinning without power" pulls *power*-generation turbines
+// (the exact opposite subject). We drop the marker and the rest of its clause.
+const NEGATION_WORDS = new Set([
+  "no", "not", "without", "never", "none", "nor", "neither", "lacking", "sans", "minus",
+]);
+// Connectors that CLOSE a negated clause (words after them are kept). "or" is
+// deliberately excluded — it usually continues a negation list ("without X or Y").
+const NEGATION_CLAUSE_ENDERS = new Set([
+  "and", "but", "while", "yet", "so", "because", "that", "which", "plus", "also", "though", "although",
+]);
+
+/**
+ * Strip "what is absent" clauses from a visual prompt before it becomes a stock
+ * query. Drops each negation marker and the rest of its clause, where the clause
+ * ends at a connector (and/but/…), terminal punctuation, or end-of-string.
+ *   "turbine ventilator spinning without power"     → "turbine ventilator spinning"
+ *   "turbine ventilators no electricity no electronics" → "turbine ventilators"
+ *   "factory with no smoke and clean energy panels"  → "factory with clean energy panels"
+ * Fail-safe: if stripping nukes everything (negation-led prompt), the original is
+ * kept — a 0-word query is worse than a noisy one (broaden/AI fallback covers it).
+ * Known limitation: a benign trailing "and"/"or" can survive; harmless noise.
+ */
+export function stripNegationClauses(text: string): string {
+  const tokens = text.split(/\s+/);
+  const out: string[] = [];
+  let inNegation = false;
+  for (const tok of tokens) {
+    const bare = tok.toLowerCase().replace(/[^a-z0-9&-]/g, "");
+    const closesClause = /[,;.!?:]/.test(tok);
+    if (inNegation) {
+      if (NEGATION_CLAUSE_ENDERS.has(bare) || closesClause) { inNegation = false; continue; }
+      continue; // inside the negated clause — drop the word
+    }
+    if (NEGATION_WORDS.has(bare)) { inNegation = true; continue; } // enter negation, drop marker
+    out.push(tok);
+  }
+  const result = out.join(" ").replace(/\s+/g, " ").trim();
+  return result.length ? result : text;
+}
+
 export function visualPromptToQuery(visualPrompt: string, maxWords = 18): string {
-  return visualPrompt
+  return stripNegationClauses(visualPrompt)
     .split(/\s+/)
     .slice(0, maxWords)
     .join(" ")
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    // Keep "&" and "-" so named entities survive (Arm & Hammer, Coca-Cola).
+    .replace(/[^\p{L}\p{N}\s&-]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
 }

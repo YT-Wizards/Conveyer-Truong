@@ -11,6 +11,7 @@ import {
   searchPexelsVideos,
   pickBestVideoFile,
   visualPromptToQuery,
+  stripNegationClauses,
   type Orientation,
 } from "./stock-footage";
 import type { Scene } from "./scene-split";
@@ -509,16 +510,53 @@ function hitLabel(h: ProviderHit): string {
   return h.dedupeId.replace(/^[a-z-]+:/, "").replace(/[-_]+/g, " ");
 }
 
-/** Progressively broaden a query to widen the candidate net on retries. */
+// Generic descriptors with low retrieval value. They DELIMIT the leading entity
+// and are dropped FIRST when broadening. Colours, shot-type, and subject-filler.
+// NOTE: intentionally excludes entity-starter words like "new"/"old" so names
+// such as "New York City" are not truncated. Tunable.
+const GENERIC_DESCRIPTORS = new Set(
+  ("yellow orange red blue green white black brown gray grey purple pink bright dark colorful " +
+   "big small large huge tiny tall short round square " +
+   "crowd crowds aerial drone view shot wide closeup close angle establishing timelapse footage clip image photo picture scene background " +
+   "people person man woman men women tourist tourists visitor visitors group kid kids child children " +
+   "box shelf beautiful stunning cinematic realistic detailed").split(/\s+/)
+);
+
+/**
+ * Broaden a query on retries WITHOUT destroying the leading named entity.
+ * Capitalisation-INDEPENDENT: the protected entity is the LEADING run of
+ * non-generic tokens (stops at the first generic descriptor), so it works for
+ * lowercase fallback queries too. Generic descriptors are dropped first;
+ * remaining meaningful (non-generic) words are trimmed per level.
+ *   retry 1 → entity + up to 2 meaningful words
+ *   retry 2 → entity only (or entity + 1 meaningful word when the entity is a
+ *             single token, to retain product identity)
+ */
 function broadenQuery(query: string, level: number): string {
   if (level <= 0) return query;
-  const words = query
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .split(/\s+/)
-    .filter((w) => w.length > 2);
-  const keep = level === 1 ? 4 : 2; // attempt 2 → top 4 words, attempt 3 → top 2
-  return (words.length ? words : query.split(/\s+/)).slice(0, keep).join(" ") || query;
+  const tokens = query.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return query;
+
+  const isGeneric = (t: string) => GENERIC_DESCRIPTORS.has(t.toLowerCase());
+
+  // 1. Protected entity = leading run of non-generic tokens (no caps dependency).
+  let entityEnd = 0;
+  while (entityEnd < tokens.length && !isGeneric(tokens[entityEnd])) entityEnd++;
+  const entity = tokens.slice(0, entityEnd);
+
+  // 2. Remaining meaningful (non-generic) words, in source order.
+  const meaningful = tokens.slice(entityEnd).filter((w) => !isGeneric(w));
+
+  // 3. Keep entity + fewer meaningful words each retry; retry 2 is aggressive.
+  const keepRest = level === 1 ? 2 : entity.length >= 2 ? 0 : 1;
+
+  const chosen = entity.length
+    ? [...entity, ...meaningful.slice(0, keepRest)]
+    : meaningful.slice(0, level === 1 ? 4 : 2);
+
+  // No leading entity and no meaningful words → last-resort position trim.
+  if (chosen.length === 0) return tokens.slice(0, level === 1 ? 4 : 2).join(" ") || query;
+  return chosen.join(" ");
 }
 
 const SOURCE_POOL_PER_PROVIDER = 5; // candidates pulled from each source
@@ -589,6 +627,153 @@ async function fetchThumb(url: string): Promise<{ mime: string; data: string } |
  * context. Fail-open: with no Gemini key or on error, falls back to the first
  * candidate so a run never stalls.
  */
+// ── Ranking nudges (Phase 2) ──────────────────────────────────────────────
+// Applied ONLY after the raw semantic threshold filter, to break ties /
+// near-ties. They reorder candidates; they never change the raw Gemini score
+// nor which candidates pass the threshold.
+const VIDEO_BONUS = 4;
+// Gemini-success acceptance bars (kind-specific): stock VIDEO is usable at a lower
+// score than a still, so accept video >= 75 while keeping images strict at 85.
+const VIDEO_MATCH_THRESHOLD = 75;
+const IMAGE_MATCH_THRESHOLD = 85;
+const PROVIDER_WEIGHT: Record<string, number> = {
+  pexels: 4,
+  pixabay: 2,
+  youtube: 1,
+  wikimedia: -1,
+  openverse: -2,
+  web: -3,
+  archive: -4,
+};
+/** Ranking score = raw semantic score + provider weight + video bonus. */
+function rankKey(s: { hit: ProviderHit; score: number }): number {
+  return s.score + (PROVIDER_WEIGHT[s.hit.provider ?? ""] ?? 0) + (s.hit.kind === "video" ? VIDEO_BONUS : 0);
+}
+
+// ── Gemini load reduction (Phase 1) ───────────────────────────────────────
+// Only the strongest few candidates reach the heavy multimodal scoring call.
+const MAX_GEMINI_CANDIDATES = 10;
+const PREFILTER_PROVIDER_WEIGHT: Record<string, number> = {
+  pexels: 4,
+  pixabay: 2,
+  youtube: 1,
+  wikimedia: -1,
+  openverse: -2,
+  web: -3,
+  archive: -4,
+};
+/**
+ * Cheap heuristic prefilter applied BEFORE the Gemini vision call: rank by
+ * provider weight + video bonus + thumbnail bonus and keep only the top
+ * MAX_GEMINI_CANDIDATES, so weak archive/web/no-thumbnail candidates don't burn
+ * image tokens. The semantic scoring + rankKey() ordering afterwards is unchanged.
+ */
+function prefilterCandidates(pool: ProviderHit[], runId: string, beatIndex: number): ProviderHit[] {
+  if (pool.length <= MAX_GEMINI_CANDIDATES) return pool;
+  const heuristic = (h: ProviderHit) =>
+    (PREFILTER_PROVIDER_WEIGHT[h.provider ?? ""] ?? 0) +
+    (h.kind === "video" ? 4 : 0) +
+    (h.thumbUrl ? 1 : 0);
+  const filtered = [...pool].sort((a, b) => heuristic(b) - heuristic(a)).slice(0, MAX_GEMINI_CANDIDATES);
+  log(runId, "debug", `Beat ${beatIndex}: prefilter reduced candidate pool: ${pool.length} -> ${filtered.length}`, { stage: "visual" });
+  return filtered;
+}
+
+/** Heuristic score used by both the prefilter and the Gemini-bypass shortcut. */
+function heuristicScore(h: ProviderHit): number {
+  return (PREFILTER_PROVIDER_WEIGHT[h.provider ?? ""] ?? 0) + (h.kind === "video" ? 4 : 0) + (h.thumbUrl ? 1 : 0);
+}
+
+/**
+ * Smart Gemini bypass: if the pool's top candidate is a STRONG hit (Pexels video
+ * with a thumbnail) AND it dominates every other candidate by >= 6 heuristic
+ * points (or is the only candidate), accept it directly and skip the heavy vision
+ * call. Returns the dominant candidate, or null if no clear winner exists.
+ */
+function shouldBypassGemini(pool: ProviderHit[]): ProviderHit | null {
+  if (pool.length === 0) return null;
+  const ranked = [...pool].sort((a, b) => heuristicScore(b) - heuristicScore(a));
+  const best = ranked[0];
+  if (!(best.provider === "pexels" && best.kind === "video" && best.thumbUrl)) return null;
+  const second = ranked[1];
+  if (second && heuristicScore(best) - heuristicScore(second) < 6) return null;
+  return best;
+}
+
+/**
+ * Lightweight lexical-similarity score, used ONLY when Gemini scoring is
+ * unavailable (no key / 503 / invalid response). It measures query→candidate
+ * token overlap against the candidate's available metadata (its slug-derived
+ * label + author — ProviderHit carries no description/tags), then adds the same
+ * provider/video preference, an entity-phrase boost, and a zero-overlap penalty.
+ * Final score = overlap*100 + provider_weight + video_bonus (+20 / -30).
+ */
+function fallbackSemanticScore(query: string, h: ProviderHit): number {
+  const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").split(/\s+/).filter(Boolean);
+  const qTokens = norm(query).filter((t) => !IMG_STOPWORDS.has(t));
+  const provVid = (PREFILTER_PROVIDER_WEIGHT[h.provider ?? ""] ?? 0) + (h.kind === "video" ? 4 : 0);
+  if (qTokens.length === 0) return provVid; // no lexical signal → provider/kind only
+
+  const candWords = norm(`${hitLabel(h)} ${h.author ?? ""}`);
+  const candSet = new Set(candWords);
+  const candStr = candWords.join(" ");
+
+  let matched = 0;
+  for (const t of qTokens) if (candSet.has(t)) matched++;
+  const overlap = matched / qTokens.length; // 0..1
+
+  let score = overlap * 100 + provVid;
+
+  // +20 if the leading product/entity phrase appears (the plan stage places the
+  // entity at the FRONT of visual_query): bigram match, or a strong single token.
+  const bigram = qTokens.length > 1 ? `${qTokens[0]} ${qTokens[1]}` : "";
+  if ((bigram && candStr.includes(bigram)) || (qTokens[0].length >= 4 && candSet.has(qTokens[0]))) {
+    score += 20;
+  }
+  // -30 if the candidate shares no query tokens at all.
+  if (matched === 0) score -= 30;
+
+  return score;
+}
+
+// ── Stock-impossibility detector ──────────────────────────────────────────
+// Some queries are conceptually right but hopeless for stock retrieval
+// (chemistry/process abstractions) — route those straight to AI generation.
+const AI_PREFER_KEYWORDS = [
+  "surfactant", "catalyst", "molecule", "molecular", "chemical", "chemistry",
+  "surface tension", "reaction", "alkaline",
+];
+/** A capitalised proper-noun token or "&" marks a strong product/entity query. */
+function hasLikelyEntity(query: string): boolean {
+  return /[A-Z]/.test(query) || query.includes("&");
+}
+/**
+ * Returns the chemistry/process KEYWORD that makes a query stock-unfriendly
+ * (→ prefer AI), or null. Short but stock-searchable queries ("sunrise",
+ * "detergent bottle", "laundry room") return null. Strong product/entity queries
+ * (Tide, Walmart, Arm & Hammer) are EXEMPT (null). The keyword is surfaced so the
+ * caller can log WHY a beat was routed to AI.
+ */
+function getAiPreferenceReason(query: string): string | null {
+  if (!query.trim()) return null;
+  if (hasLikelyEntity(query)) return null; // protect product/entity queries
+  const q = query.toLowerCase();
+  return AI_PREFER_KEYWORDS.find((k) => q.includes(k)) ?? null; // keyword name, else null
+}
+/** (3) A first-gather pool with no video and only low-tier image providers. */
+function poolIsWeak(pool: ProviderHit[]): boolean {
+  if (pool.length === 0) return true;
+  if (pool.some((h) => h.kind === "video")) return false;
+  return Math.max(...pool.map(heuristicScore)) <= 0;
+}
+/** Human-readable weak-pool summary for diagnostics only (no control-flow effect). */
+function explainWeakPool(pool: ProviderHit[]): string {
+  const videos = pool.filter((h) => h.kind === "video").length;
+  const best = pool.length ? Math.max(...pool.map(heuristicScore)) : 0;
+  const providers = [...new Set(pool.map((h) => h.provider ?? "?"))];
+  return `candidates=${pool.length}, videos=${videos}, bestScore=${best}, providers=[${providers.join(",")}]`;
+}
+
 async function scoreAndPick(
   runId: string,
   beatIndex: number,
@@ -596,11 +781,18 @@ async function scoreAndPick(
   sceneText: string,
   videoContext: string | undefined,
   pool: ProviderHit[]
-): Promise<{ hit: ProviderHit; score: number }[]> {
+): Promise<{ hit: ProviderHit; score: number; fallback?: boolean }[]> {
   if (pool.length === 0) return [];
   const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "85")));
   const apiKey = getSetting("GOOGLE_API_KEY");
-  if (!apiKey || threshold <= 0) return pool.map((h) => ({ hit: h, score: 100 })); // can't judge → accept best-effort
+  if (threshold <= 0) return pool.map((h) => ({ hit: h, score: threshold })); // scoring intentionally off → accept, rankKey() orders
+  if (!apiKey) {
+    log(runId, "debug", `Beat ${beatIndex}: no Gemini key — lexical fallback scoring`, { stage: "visual" });
+    return pool.map((h) => ({ hit: h, score: fallbackSemanticScore(sceneQuery, h), fallback: true }));
+  }
+
+  // Prefilter to the strongest few BEFORE the heavy multimodal call (Gemini load reduction).
+  pool = prefilterCandidates(pool, runId, beatIndex);
 
   const thumbs = await Promise.all(pool.map((h) => (h.thumbUrl ? fetchThumb(h.thumbUrl) : Promise.resolve(null))));
 
@@ -612,11 +804,20 @@ async function scoreAndPick(
         `OVERALL VIDEO TOPIC: "${(videoContext || sceneText).slice(0, 400)}"\n` +
         `THIS SCENE (narration): "${sceneText.slice(0, 240)}"\n` +
         `WANTED VISUAL: "${sceneQuery}"\n\n` +
-        `Below are numbered candidates, each as a title line then its preview image. ` +
-        `For EACH, score 0-100 how well the IMAGE itself fits this scene AND belongs to the overall video topic.\n` +
-        `CRITICAL RULE: an image that merely LOOKS similar but belongs to a DIFFERENT real-world domain than the video topic is WRONG — score it 20 or below. ` +
+        `Below are numbered candidates (each: a title line saying whether it is a VIDEO or IMAGE, then its preview image). ` +
+        `For EACH, score 0-100 using these criteria in order:\n` +
+        `1. Semantic relevance [PRIMARY]: does it match THIS scene AND the overall video topic.\n` +
+        `2. Prefer moving VIDEO footage over static images when both fit equally well.\n` +
+        `3. Prefer cinematic documentary shots: wide shots, establishing shots, aerial shots, clean composition.\n` +
+        `4. Penalize: static portraits, single-subject snapshots, retro/dated stills, amateur quality, cluttered framing, low resolution.\n` +
+        `DOMAIN RULE: footage from a DIFFERENT real-world domain than the video topic is WRONG — score it 39 or below. ` +
         `Example: for a laundry-detergent video, a bowl of food / whipped cream / baking ingredients, a random street, a person's face, or an unrelated product is OFF-TOPIC even if the colours or shapes match the wanted visual. ` +
-        `The subject must plausibly belong to THIS video's topic, not just resemble the words. 100 = exactly the wanted subject AND on-topic; 0 = wrong subject, wrong domain, wrong region, off-topic, or low quality. ` +
+        `BUT do NOT penalize footage merely for lacking the EXACT brand, SKU, on-pack label, or historical era — stock libraries rarely have those, and generic SAME-CATEGORY footage is valid supporting B-roll. ` +
+        `SCORING BANDS: 100 = exactly the wanted subject, perfect. ` +
+        `85-95 = exact domain AND highly usable (clearly on-topic, well shot). ` +
+        `75-84 = same product/subject CATEGORY — strong supporting B-roll (e.g. a generic washing-soda or detergent box / cleaning aisle when the wanted visual names a specific brand). ` +
+        `40-74 = only loosely related to the topic. ` +
+        `0-39 = wrong domain, misleading, or low quality. ` +
         `Judge what you actually SEE, not the title. Return STRICTLY JSON: [{"i":<int>,"score":<int>}]. No markdown.`,
     },
   ];
@@ -626,35 +827,49 @@ async function scoreAndPick(
     if (thumb) parts.push({ inline_data: { mime_type: thumb.mime, data: thumb.data } });
   });
 
-  try {
-    const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL") || "gemini-flash-latest";
-    const r = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts }],
-          generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 2000, thinkingConfig: { thinkingBudget: 0 } },
-        }),
+  const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL") || "gemini-2.5-flash";
+  // gemini-2.5-flash intermittently returns an EMPTY/truncated body on multimodal
+  // calls (finishReason MAX_TOKENS) → JSON.parse("") throws "Unexpected end of JSON
+  // input". Retry a few times (with a higher output budget) before dropping to the
+  // lexical fallback — mirrors the planner's resilience so one blip ≠ instant AI.
+  let lastErr = "";
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 1500 * attempt));
+    try {
+      const r = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts }],
+            generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 8000, thinkingConfig: { thinkingBudget: 0 } },
+          }),
+        }
+      );
+      if (!r.ok) throw new Error(`Gemini ${r.status}`);
+      const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[] };
+      const cand = j.candidates?.[0];
+      const text = cand?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+      if (!text.trim()) throw new Error(`empty response (finishReason=${cand?.finishReason ?? "?"})`);
+      const arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as { i: number; score: number }[];
+      const scored = arr
+        .map((x) => ({ hit: pool[Number(x.i)], score: Number(x.score) }))
+        .filter((x) => x.hit && Number.isFinite(x.score))
+        .sort((a, b) => b.score - a.score);
+      const best = scored[0];
+      const withThumbs = thumbs.filter(Boolean).length;
+      log(runId, "debug", `Beat ${beatIndex}: scored ${pool.length} candidates (${withThumbs} with image) — best ${best ? best.score : "n/a"}/${threshold} (${best ? best.hit.provider : "—"})`, { stage: "visual" });
+      return scored.length ? scored : pool.map((h) => ({ hit: h, score: 0 }));
+    } catch (e) {
+      lastErr = (e as Error).message;
+      if (attempt < 2) {
+        log(runId, "debug", `Beat ${beatIndex}: scoring attempt ${attempt + 1}/3 failed (${lastErr.slice(0, 80)}) — retrying`, { stage: "visual" });
       }
-    );
-    if (!r.ok) throw new Error(`Gemini ${r.status}`);
-    const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
-    const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-    const arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as { i: number; score: number }[];
-    const scored = arr
-      .map((x) => ({ hit: pool[Number(x.i)], score: Number(x.score) }))
-      .filter((x) => x.hit && Number.isFinite(x.score))
-      .sort((a, b) => b.score - a.score);
-    const best = scored[0];
-    const withThumbs = thumbs.filter(Boolean).length;
-    log(runId, "debug", `Beat ${beatIndex}: scored ${pool.length} candidates (${withThumbs} with image) — best ${best ? best.score : "n/a"}/${threshold} (${best ? best.hit.provider : "—"})`, { stage: "visual" });
-    return scored.length ? scored : pool.map((h) => ({ hit: h, score: 0 }));
-  } catch (e) {
-    log(runId, "debug", `Beat ${beatIndex}: scoring failed (${(e as Error).message.slice(0, 80)}) — using candidates unscored`, { stage: "visual" });
-    return pool.map((h) => ({ hit: h, score: 100 })); // fail-open
+    }
   }
+  log(runId, "warn", `Beat ${beatIndex}: scoring failed after 3 attempts (${lastErr.slice(0, 80)}) — lexical fallback scoring`, { stage: "visual" });
+  return pool.map((h) => ({ hit: h, score: fallbackSemanticScore(sceneQuery, h), fallback: true })); // fail-open, non-blocking: lexical relevance instead of arbitrary acceptance
 }
 
 /** Download/render a chosen hit into outPath as a beat clip. */
@@ -668,6 +883,28 @@ async function materialize(
 ): Promise<VisualResult> {
   if (hit.kind === "video") {
     await downloadToFile(hit.url, outPath, { "User-Agent": UA });
+    // Reject frozen/degenerate clips (truncated download OR a static stock clip):
+    // `-stream_loop -1` in the compositor would otherwise loop a single frame into
+    // a freeze logged as "real video". Only reject on POSITIVE evidence (<2 moving
+    // frames); a null probe (ffmpeg missing) is accepted (fail open). Throwing lets
+    // acquireReal's loop fall through to the next passing candidate.
+    const moving = movingFrameCount(outPath);
+    if (moving !== null && moving < 2) {
+      try { fs.unlinkSync(outPath); } catch {}
+      log(runId, "debug", `Beat ${beat.index}: ${hit.provider} video rejected — frozen/degenerate (movingFrames=${moving})`, { stage: "visual" });
+      throw new Error(`frozen/degenerate video (movingFrames=${moving})`);
+    }
+    // Positive confirmation the freeze probe actually ran. `null` means ffmpeg/
+    // mpdecimate didn't execute (binary missing/error) — the guard is silently
+    // inactive (fail-open), which is what this log surfaces.
+    log(
+      runId,
+      "debug",
+      moving === null
+        ? `Beat ${beat.index}: ${hit.provider} video accepted — freeze probe unavailable (fail-open)`
+        : `Beat ${beat.index}: ${hit.provider} video accepted — freeze probe ok (movingFrames=${moving})`,
+      { stage: "visual" },
+    );
     return { path: outPath, kind: "video", provider: hit.provider ?? "real", attribution: hit };
   }
   const tmpImg = path.join(os.tmpdir(), `kb_${runId.slice(0, 8)}_${beat.index}${path.extname(new URL(hit.url).pathname) || ".jpg"}`);
@@ -690,6 +927,27 @@ function extractFrame(clipPath: string, outJpg: string): boolean {
     timeout: 30000,
   });
   return r.status === 0 && fs.existsSync(outJpg) && fs.statSync(outJpg).size > 0;
+}
+
+/**
+ * Count the MOVING frames in a clip: decode through mpdecimate (which drops
+ * near-duplicate frames) and read how many survive. A truncated/single-frame OR a
+ * genuinely frozen clip collapses to ~1; a real moving clip keeps many. This
+ * catches BOTH freeze causes (degenerate file AND static-but-valid stock) — which
+ * a plain duration/nb_frames probe cannot. Analysis is capped to the first 8s to
+ * bound cost. Returns the surviving-frame count, or null if the probe itself
+ * couldn't run / produced no stats (caller then FAILS OPEN — never reject what we
+ * couldn't measure, so valid footage is not discarded when ffmpeg is unavailable).
+ */
+function movingFrameCount(clipPath: string): number | null {
+  const r = spawnSync(
+    ffmpegBinPath(),
+    ["-t", "8", "-i", clipPath, "-vf", "mpdecimate", "-an", "-f", "null", "-"],
+    { stdio: "pipe", encoding: "utf8", timeout: 60000 }
+  );
+  const matches = [...((r.stderr ?? "") as string).matchAll(/frame=\s*(\d+)/g)];
+  if (matches.length === 0) return null; // no stats parsed → can't judge → fail open
+  return Number(matches[matches.length - 1][1]);
 }
 
 /**
@@ -759,22 +1017,68 @@ async function acquireReal(
   resolution?: string,
   videoContext?: string
 ): Promise<VisualResult | null> {
-  const query = visualPromptToQuery(beat.visualQuery || beat.text);
+  const rawText = beat.visualQuery || beat.text;
+  const query = visualPromptToQuery(rawText);
   if (!query) return null;
+  // Surface when a "what is absent" clause was dropped — these phrasings pull the
+  // antonym subject from stock and used to silently route the beat to AI.
+  const denegated = stripNegationClauses(rawText);
+  if (denegated !== rawText) {
+    log(runId, "debug", `Beat ${beat.index}: dropped negation clause for stock search ("${rawText}" → "${denegated}")`, { stage: "visual" });
+  }
   const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "85")));
+  // Diagnostics only — track the best candidate seen + the last query tried so the
+  // exhaustion log can explain WHY the beat fell to AI. No effect on control flow.
+  let bestSeen: { score: number; provider: string } | null = null;
+  let lastSearchQuery = query;
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const searchQuery = broadenQuery(query, attempt);
+    lastSearchQuery = searchQuery;
     if (attempt > 0) {
       log(runId, "info", `Beat ${beat.index}: best real match below ${threshold}% — retry ${attempt}/2 (broader: "${searchQuery}")`, { stage: "visual" });
     }
     const pool = await gatherCandidates(runId, searchQuery, beatDurSec, usedIds);
     if (pool.length === 0) continue;
+
+    // Stock-impossibility (condition 3): a weak first-gather pool (no video, only
+    // low-tier image providers) for a non-entity query → give up on stock now.
+    if (attempt === 0 && !hasLikelyEntity(query) && poolIsWeak(pool)) {
+      log(runId, "debug", `Beat ${beat.index}: routing to AI (poolIsWeak: ${explainWeakPool(pool)})`, { stage: "visual" });
+      return null;
+    }
+
+    // Smart Gemini bypass: a clearly dominant strong candidate (Pexels video) is
+    // accepted directly, skipping the heavy vision call (cuts Gemini load / 503s).
+    const dominant = shouldBypassGemini(pool);
+    if (dominant && !usedIds.has(dominant.dedupeId)) {
+      usedIds.add(dominant.dedupeId);
+      try {
+        const res = await materialize(runId, beat, dominant, beatDurSec, outPath, resolution);
+        log(runId, "debug", `Beat ${beat.index}: Gemini bypass — dominant candidate accepted`, { stage: "visual" });
+        log(runId, "info", `Beat ${beat.index}: real ${res.kind} via ${dominant.provider} — bypass (${searchQuery})`, { stage: "visual" });
+        return res;
+      } catch (e) {
+        // Download failed — fall through to normal scoring (the loop below skips
+        // this dedupeId since it's already marked used).
+        log(runId, "debug", `Beat ${beat.index}: bypass candidate failed to download (${(e as Error).message.slice(0, 80)}) — scoring the rest`, { stage: "visual" });
+      }
+    }
+
     const scored = await scoreAndPick(runId, beat.index, query, beat.text, videoContext, pool);
+    for (const s of scored) if (!bestSeen || s.score > bestSeen.score) bestSeen = { score: s.score, provider: s.hit.provider ?? "?" };
     // Try EVERY candidate that clears the bar, best first. A download failure
     // (e.g. Wikimedia 429 rate-limit) used to discard a 95% match and fall
     // straight to AI — now it just moves to the next passing candidate.
-    const passing = scored.filter((s) => s.score >= threshold);
+    // Kind-specific acceptance bars. Gemini-success path: video >= 75, image >= 85.
+    // Lexical-fallback path (Gemini unavailable) is UNCHANGED: video >= 65, image >= 80.
+    const passing = scored
+      .filter((c) =>
+        c.fallback
+          ? (c.hit.kind === "video" ? c.score >= 65 : c.score >= 80)
+          : (c.hit.kind === "video" ? c.score >= VIDEO_MATCH_THRESHOLD : c.score >= IMAGE_MATCH_THRESHOLD)
+      )
+      .sort((a, b) => rankKey(b) - rankKey(a)); // bars gate; rankKey only reorders the passers (video/provider preference)
     for (const cand of passing) {
       if (usedIds.has(cand.hit.dedupeId)) continue;
       usedIds.add(cand.hit.dedupeId);
@@ -795,6 +1099,7 @@ async function acquireReal(
   const yt = await youtubeScoredFallback(runId, beat, query, beatDurSec, outPath, usedIds, videoContext, threshold);
   if (yt) return yt;
 
+  log(runId, "warn", `Beat ${beat.index}: real retrieval exhausted after 3 attempts — routing to AI (bestScore=${bestSeen ? bestSeen.score : "n/a"}, bestProvider=${bestSeen ? bestSeen.provider : "—"}, finalQuery="${lastSearchQuery}")`, { stage: "visual" });
   return null;
 }
 
@@ -851,7 +1156,7 @@ async function scoreLocalImage(
     `and contain NO readable text/letters/captions/fake labels? Any baked-in text, gibberish words, fantasy/abstract look, ` +
     `or off-topic subject must score LOW. Return STRICTLY JSON {"score":<int>}.`;
   try {
-    const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL") || "gemini-flash-latest";
+    const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL") || "gemini-2.5-flash";
     const r = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
       {
@@ -907,7 +1212,10 @@ async function acquireAi(
   const buildPrompt = (v: string) => [base, contextAnchor, style, realism, noText, v].filter(Boolean).join(", ");
   const aspect = aiAspect(resolution);
   const gateQuery = visualPromptToQuery(beat.visualQuery || beat.text) || base;
-  const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "85")));
+  // AI images typically score 68–78; gate AI on its OWN (lower) threshold so the
+  // regen loop early-exits instead of always running maxAttempts. Final best-of-N
+  // selection is unchanged — only the early-exit bar moves.
+  const threshold = Math.max(0, Math.min(100, Number(getSetting("AI_MATCH_THRESHOLD") || getSetting("REAL_MATCH_THRESHOLD") || "75")));
   // Regenerate until the image clears the threshold, capped so an impossible
   // scene can't loop forever (then the best of the attempts is kept).
   const maxAttempts = Math.max(1, Math.min(8, Number(getSetting("AI_REGEN_ATTEMPTS") || "5")));
@@ -981,9 +1289,17 @@ export async function acquireVisual(
 ): Promise<VisualResult> {
   const beatDurSec = Math.max(0.8, (beat.endMs - beat.startMs) / 1000);
   if (beat.source === "real") {
-    const real = await acquireReal(runId, beat, beatDurSec, outPath, usedIds, opts.resolution, opts.videoContext);
-    if (real) return real;
-    log(runId, "warn", `Beat ${beat.index}: no ≥80% real match after 3 attempts — generating with AI`, { stage: "visual" });
+    // Stock-impossibility detector: skip real retrieval for queries stock libraries
+    // can't satisfy (chemistry/process abstractions). Product/entity queries exempt.
+    const stockQuery = visualPromptToQuery(beat.visualQuery || beat.text);
+    const aiReason = getAiPreferenceReason(stockQuery);
+    if (aiReason) {
+      log(runId, "debug", `Beat ${beat.index}: routing to AI (shouldPreferAi: keyword="${aiReason}")`, { stage: "visual" });
+    } else {
+      const real = await acquireReal(runId, beat, beatDurSec, outPath, usedIds, opts.resolution, opts.videoContext);
+      if (real) return real;
+      // Reason (poolIsWeak / exhausted-after-3-attempts) is logged inside acquireReal.
+    }
   }
   return acquireAi(runId, beat, beatDurSec, outPath, opts.aiStyle, opts.resolution, opts.videoContext);
 }
