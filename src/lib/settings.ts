@@ -118,7 +118,8 @@ export const SETTING_KEYS = [
   "KIE_API_KEY",               // kie.ai API key (nano-banana images, Veo video)
   "KIE_IMAGE_MODEL",           // kie.ai image model id (nano-banana)
   "KIE_VIDEO_MODEL",           // kie.ai video model id (Veo)
-  "KIE_AI_MEDIA",              // image (nano-banana + Ken Burns, cheap) | video (Veo, realistic)
+  "KIE_AI_MEDIA",              // auto (per-beat routing) | image (force nano-banana stills) | video (force Veo)
+  "SMART_ASSIGN",              // 0 (positional spread) | 1 (content-aware real/AI assignment by queryType+aiMedia)
   "AI_IMAGE_STYLE",            // default style suffix for AI image/video prompts (channel can override)
 
   // ── Reliability / scaling ─────────────────────────────────────────
@@ -314,7 +315,8 @@ export const DEFAULTS: Record<SettingKey, string> = {
   KIE_API_KEY: "",
   KIE_IMAGE_MODEL: "google/nano-banana",
   KIE_VIDEO_MODEL: "veo3_fast",
-  KIE_AI_MEDIA: "image",
+  KIE_AI_MEDIA: "auto",
+  SMART_ASSIGN: "0",
   AI_IMAGE_STYLE: "cinematic, photo realistic, natural lighting, documentary",
 
   // Reliability / scaling

@@ -33,6 +33,12 @@ export interface Beat {
   visualQuery: string;
   /** Rich Gemini-written prompt for AI generation (falls back to visualQuery). */
   aiPrompt?: string;
+  /** Planner's per-beat AI media verdict (Patch 2 producer). Undefined → the
+   * resolver in visual-source falls back to keyword heuristic, then global mode. */
+  aiMedia?: "image" | "video";
+  /** Planner's per-beat source-routing class (Smart Routing Patch 1). DIAGNOSTIC
+   * ONLY — not yet read by acquireVisual/acquireReal. Undefined when absent/invalid. */
+  queryType?: "entity" | "generic" | "abstract";
   /** Which visual engine fills the B-roll. Ignored when layout = avatar. */
   source: "real" | "ai";
 }
@@ -116,6 +122,8 @@ interface GeminiQuery {
   index: number;
   visual_query?: string;
   ai_prompt?: string;
+  ai_media?: string;
+  query_type?: string;
 }
 
 export interface PlannedVisual {
@@ -123,6 +131,11 @@ export interface PlannedVisual {
   query: string;
   /** Rich 30–60 word generation prompt for AI beats (nano-banana / Veo). */
   aiPrompt?: string;
+  /** Planner's per-beat AI media verdict. Undefined when absent/invalid. */
+  aiMedia?: "image" | "video";
+  /** Planner's per-beat source-routing class (Patch 1: diagnostics only — NOT
+   * yet consumed by any routing logic). Undefined when absent/invalid. */
+  queryType?: "entity" | "generic" | "abstract";
 }
 
 /**
@@ -184,8 +197,21 @@ function buildPlanPrompt(
     `- "ai_prompt": a 30-60 word PHOTOREALISTIC, real-world documentary image-generation prompt for the same line ` +
     `(concrete subject, real setting, composition, lighting), consistent with the overall video topic above. ` +
     `It must depict a believable real photograph — NEVER fantasy, sci-fi, surreal, abstract, magical or artistic imagery, ` +
-    `even if the sentence is metaphorical (translate metaphors into a literal real-world object/scene). NO on-screen text.\n\n` +
-    `Return STRICTLY a JSON array, one object per line IN ORDER: {"index": <int>, "visual_query": "<string>", "ai_prompt": "<string>"}. No markdown.`
+    `even if the sentence is metaphorical (translate metaphors into a literal real-world object/scene). NO on-screen text.\n` +
+    `- "ai_media": either "video" or "image", deciding how this beat is generated IF it becomes an AI beat. ` +
+    `Choose "video" ONLY if motion materially improves the semantic meaning of the scene — the point of the shot is something moving, reacting, ` +
+    `flowing, colliding, transforming, or a deliberate camera move (e.g. "surfactants attacking grease", "molecules colliding", "energy waves spreading"). ` +
+    `If the scene communicates well as a still frame, choose "image" (e.g. product packshots, shelves, labels, comparisons, before/after, static compositions). ` +
+    `Do NOT choose "video" merely because motion looks nicer. When unsure, choose "image".\n` +
+    `- "query_type": exactly one of "entity", "generic", or "abstract", classifying what KIND of footage best fits this beat. ` +
+    `"entity" = a SPECIFIC real-world thing: a named brand/product/store, a famous person, a specific named place or landmark, a historical event or era ` +
+    `(e.g. "Roman Colosseum in 1970", "Walmart detergent aisle", "Tesla factory interior", "Elon Musk presentation"). ` +
+    `"generic" = a common, unbranded scene, environment, object, or action that ordinary stock footage covers well ` +
+    `(e.g. "beach sunset", "person typing on laptop", "washing machine spinning", "city traffic"). ` +
+    `"abstract" = a scientific, microscopic, conceptual, or process scene that real footage rarely provides and AI suits better ` +
+    `(e.g. "molecules colliding", "surfactants dissolving grease", "energy waves", "particle interactions", "chemical reaction"). ` +
+    `When unsure between entity and generic, prefer "generic"; when unsure between generic and abstract, prefer "generic".\n\n` +
+    `Return STRICTLY a JSON array, one object per line IN ORDER: {"index": <int>, "visual_query": "<string>", "ai_prompt": "<string>", "ai_media": "<image|video>", "query_type": "<entity|generic|abstract>"}. No markdown.`
   );
 }
 
@@ -263,7 +289,25 @@ async function planVisualQueries(
     if (arr) {
       for (const q of arr) {
         if (typeof q.index === "number" && q.visual_query) {
-          out.set(q.index, { query: q.visual_query.trim(), aiPrompt: q.ai_prompt?.trim() || undefined });
+          // Strict whitelist: anything not exactly "image"/"video" → undefined,
+          // so the consumer's keyword/default fallback owns the decision.
+          const m = q.ai_media?.trim().toLowerCase();
+          const aiMedia = m === "video" || m === "image" ? m : undefined;
+          if (aiMedia) {
+            log(runId, "debug", `Beat ${q.index}: planner ai_media=${aiMedia}`, { stage: "plan" });
+          } else if (q.ai_media != null) {
+            log(runId, "debug", `Beat ${q.index}: planner ai_media invalid/ignored ("${q.ai_media}")`, { stage: "plan" });
+          }
+          // Strict whitelist: only entity/generic/abstract survive; anything else
+          // → undefined (DIAGNOSTIC ONLY in Patch 1 — no routing consumes it yet).
+          const t = q.query_type?.trim().toLowerCase();
+          const queryType = t === "entity" || t === "generic" || t === "abstract" ? t : undefined;
+          if (queryType) {
+            log(runId, "debug", `Beat ${q.index}: planner query_type=${queryType}`, { stage: "plan" });
+          } else if (q.query_type != null) {
+            log(runId, "debug", `Beat ${q.index}: planner query_type invalid/ignored ("${q.query_type}")`, { stage: "plan" });
+          }
+          out.set(q.index, { query: q.visual_query.trim(), aiPrompt: q.ai_prompt?.trim() || undefined, aiMedia, queryType });
         }
       }
     }
@@ -309,6 +353,65 @@ function spread(total: number, count: number): Set<number> {
   }
   const step = total / count;
   for (let i = 0; picks.size < count && i < total; i++) picks.add(Math.floor(i * step));
+  return picks;
+}
+
+/**
+ * AI-affinity of a beat from the planner's content signals: higher = better
+ * suited to AI generation, lower = better suited to REAL footage. Drives the
+ * content-aware assignment below. Undefined signals contribute 0 (→ neutral,
+ * so a signal-less beat behaves positionally like spread()). The video term is
+ * gated on NOT-entity: a motion-worthy entity ("Tesla factory robots") belongs
+ * to real VIDEO (stock/YouTube), not AI video (which also trips Veo's public-
+ * figure/brand safety filters), so video must not pull entities toward AI.
+ */
+function aiAffinity(beat: Beat): number {
+  return (
+    (beat.queryType === "abstract" ? 2 : 0) +
+    (beat.queryType === "entity" ? -2 : 0) +
+    (beat.queryType === "generic" ? -0.5 : 0) +
+    (beat.aiMedia === "video" && beat.queryType !== "entity" ? 1.5 : 0)
+  );
+}
+
+/**
+ * Content-aware replacement for spread(): picks exactly `realCount` REAL ordinals
+ * (indices into the visual-beat array), preserving spread()'s count and even
+ * spacing, but choosing WITHIN each window the beat least suited to AI (lowest
+ * score) as real — so abstract/video beats land in the AI subset and AI video
+ * actually fires. Score = affinity + 0.25·distanceFromAnchor + 0.5·adjacency.
+ * Degrades to spread() when signals are absent (all affinities 0 → anchor wins).
+ */
+function contentAwareReal(visual: Beat[], realCount: number): Set<number> {
+  const picks = new Set<number>();
+  const total = visual.length;
+  if (realCount <= 0 || total <= 0) return picks;
+  if (realCount >= total) {
+    for (let i = 0; i < total; i++) picks.add(i);
+    return picks;
+  }
+  const step = total / realCount;
+  let lastReal = -2; // so ordinal 0 is never falsely "adjacent" to a previous real
+  for (let i = 0; i < realCount; i++) {
+    const anchor = Math.floor(i * step);
+    // Defensive guard (belt-and-suspenders): window is always non-empty and in
+    // bounds even under future refactors / unexpected state. No-op for valid inputs.
+    const windowEnd = Math.min(total, Math.max(anchor + 1, Math.floor((i + 1) * step)));
+    let bestPos = anchor;
+    let bestScore = Infinity;
+    for (let pos = anchor; pos < windowEnd; pos++) {
+      const score =
+        aiAffinity(visual[pos]) +
+        0.25 * Math.abs(pos - anchor) +
+        0.5 * (pos === lastReal + 1 ? 1 : 0);
+      if (score < bestScore) {
+        bestScore = score;
+        bestPos = pos;
+      }
+    }
+    picks.add(bestPos);
+    lastReal = bestPos;
+  }
   return picks;
 }
 
@@ -370,18 +473,25 @@ export async function planBeats(
     if (avatarSet.has(b.index)) layout = fullSet.has(b.index) ? "avatar" : "split";
     const planned = queries.get(b.index);
     const visualQuery = layout === "avatar" ? "" : planned?.query || keywordsFrom(b.text);
-    return { ...b, layout, visualQuery, aiPrompt: planned?.aiPrompt, source: "ai" };
+    return { ...b, layout, visualQuery, aiPrompt: planned?.aiPrompt, aiMedia: planned?.aiMedia, queryType: planned?.queryType, source: "ai" };
   });
 
-  // 4. Assign real vs AI across the visual beats (broll + split), evenly spread.
+  // 4. Assign real vs AI across the visual beats (broll + split). SMART_ASSIGN=1
+  // routes by planner content signals (abstract/video → AI, entity/generic → real)
+  // while preserving the same realCount and pacing; default 0 = positional spread().
   const visual = beats.filter((b) => b.layout !== "avatar");
   const realCount = Math.round((visual.length * Math.max(0, Math.min(100, opts.realPercent))) / 100);
-  const realOrdinals = spread(visual.length, realCount);
+  const smart = getSetting("SMART_ASSIGN") === "1";
+  const realOrdinals = smart
+    ? contentAwareReal(visual, realCount)
+    : spread(visual.length, realCount);
   let ordinal = 0;
   for (const b of beats) {
     if (b.layout === "avatar") continue;
     b.source = realOrdinals.has(ordinal) ? "real" : "ai";
-    if (b.source === "ai") {
+    if (smart) {
+      log(opts.runId, "debug", `Beat ${b.index}: source=${b.source} (SMART_ASSIGN ordinal=${ordinal}, queryType=${b.queryType ?? "—"}, affinity=${aiAffinity(b)})`, { stage: "plan" });
+    } else if (b.source === "ai") {
       log(opts.runId, "debug", `Beat ${b.index}: source=ai (planner ratio assignment, ordinal=${ordinal}, realPercent=${opts.realPercent})`, { stage: "plan" });
     }
     ordinal++;

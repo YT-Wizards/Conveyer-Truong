@@ -760,6 +760,42 @@ function getAiPreferenceReason(query: string): string | null {
   const q = query.toLowerCase();
   return AI_PREFER_KEYWORDS.find((k) => q.includes(k)) ?? null; // keyword name, else null
 }
+
+// ── Per-beat AI media routing (Patch 1: consumer + fallback) ───────────────
+// CONSERVATIVE by design — this is only a SAFETY NET for when the planner did
+// not emit beat.aiMedia (Gemini-503 chunk, missing/invalid field). The planner
+// (Patch 2) is the primary decision-maker, so this list is deliberately limited
+// to unambiguous, motion-defining stems. Generic stems (flow/wave/motion/spread)
+// are intentionally EXCLUDED to avoid false-positive video selection.
+const AI_VIDEO_KEYWORDS = [
+  "explod", "particle", "splash", "collid", "morph", "transform", "swirl", "dissolv",
+];
+/**
+ * Deterministic fallback verdict from the beat's text/prompt. Returns "video"
+ * only on a strong motion stem, else null (→ resolver falls to global default).
+ * Never returns "image" explicitly — absence of a motion signal is expressed as
+ * null so the global default (image) owns the terminal decision.
+ */
+function keywordHeuristic(beat: Beat): "video" | null {
+  const hay = `${beat.aiPrompt ?? ""} ${beat.visualQuery ?? ""} ${beat.text ?? ""}`.toLowerCase();
+  return AI_VIDEO_KEYWORDS.some((k) => hay.includes(k)) ? "video" : null;
+}
+/**
+ * Resolve the AI media kind for one beat. The global KIE_AI_MEDIA mode gates the
+ * layered chain: "image"/"video" are HARD overrides (today's behavior); "auto"
+ * enables per-beat routing — planner verdict → keyword heuristic → image default.
+ * Returns the chosen media plus the reason (for logging / diagnostics).
+ */
+function resolveAiMedia(beat: Beat): { media: "image" | "video"; reason: string } {
+  const mode = (getSetting("KIE_AI_MEDIA") || "auto").toLowerCase();
+  if (mode === "image" || mode === "video") return { media: mode, reason: `global:${mode}` };
+  // mode === "auto" (or any unrecognized value → treat as auto)
+  if (beat.aiMedia === "video" || beat.aiMedia === "image") return { media: beat.aiMedia, reason: "planner" };
+  const kw = keywordHeuristic(beat);
+  if (kw) return { media: kw, reason: "keyword" };
+  return { media: "image", reason: "default" };
+}
+
 /** (3) A first-gather pool with no video and only low-tier image providers. */
 function poolIsWeak(pool: ProviderHit[]): boolean {
   if (pool.length === 0) return true;
@@ -1221,12 +1257,21 @@ async function acquireAi(
   const maxAttempts = Math.max(1, Math.min(8, Number(getSetting("AI_REGEN_ATTEMPTS") || "5")));
 
   if (provider === "kie") {
-    const media = (getSetting("KIE_AI_MEDIA") || "image").toLowerCase();
+    const { media, reason } = resolveAiMedia(beat);
+    log(runId, "debug", `Beat ${beat.index}: AI media = ${media} (reason=${reason})`, { stage: "visual" });
     if (media === "video") {
-      const url = await generateVideoUrl(runId, buildPrompt(""), aspect, Math.ceil(beatDurSec));
-      await downloadKie(url, outPath);
-      log(runId, "info", `Beat ${beat.index}: AI video via kie.ai/Veo`, { stage: "visual" });
-      return { path: outPath, kind: "ai", provider: "kie:veo" };
+      // On any Veo failure (safety block, transient 500, timeout) DON'T lose the
+      // beat: log once and fall through to the nano-banana image branch below.
+      // Only if that also fails does acquireAi throw → pipeline neighbour reuse.
+      try {
+        const url = await generateVideoUrl(runId, buildPrompt(""), aspect, Math.ceil(beatDurSec));
+        await downloadKie(url, outPath);
+        log(runId, "info", `Beat ${beat.index}: AI video via kie.ai/Veo`, { stage: "visual" });
+        return { path: outPath, kind: "ai", provider: "kie:veo" };
+      } catch (e) {
+        log(runId, "warn", `Beat ${beat.index}: AI video (Veo) failed (${(e as Error).message.slice(0, 160)}) — falling back to AI image`, { stage: "visual" });
+        // fall through to the nano-banana image branch (no rethrow, no return)
+      }
     }
     // nano-banana image → score against the scene/context → regenerate if weak.
     // The SAME REAL_MATCH_THRESHOLD that gates real footage also gates AI here.
