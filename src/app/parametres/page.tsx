@@ -33,14 +33,16 @@ export default function ParametresPage() {
 
   // Real-footage sources: enable/disable + priority (order). Stored as the
   // FOOTAGE_SOURCES CSV the pipeline reads (first = tried first).
-  const ALL_FOOTAGE = [
+  const ALL_FOOTAGE: { id: string; label: string; disabled?: boolean }[] = [
     { id: "pexels", label: "Pexels" },
     { id: "pixabay", label: "Pixabay" },
     { id: "openverse", label: "Openverse" },
     { id: "wikimedia", label: "Wikimedia" },
     { id: "archive", label: "Archive.org" },
-    { id: "web", label: "Web (Google)" },
-    { id: "youtube", label: "YouTube (clips)" },
+    // Web (Google CSE) and YouTube aren't ready for clients yet — shown as
+    // disabled "in development" options that can't be selected.
+    { id: "web", label: "Web (Google)", disabled: true },
+    { id: "youtube", label: "YouTube (clips)", disabled: true },
   ];
   const footageList = (): string[] => {
     const raw = val("FOOTAGE_SOURCES") || "pexels,pixabay,openverse,wikimedia";
@@ -52,6 +54,7 @@ export default function ParametresPage() {
   };
   const writeFootage = (list: string[]) => set("FOOTAGE_SOURCES", list.join(","));
   const toggleFootage = (id: string) => {
+    if (ALL_FOOTAGE.find((f) => f.id === id)?.disabled) return; // in-development sources can't be selected
     const list = footageList();
     if (list.includes(id)) {
       const next = list.filter((x) => x !== id);
@@ -174,9 +177,33 @@ export default function ParametresPage() {
             <label className="label">{tr("Sources de footage réel", "Real footage sources")}</label>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 14, alignItems: "center", marginBottom: 8 }}>
               {ALL_FOOTAGE.map((src) => (
-                <label key={src.id} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13, cursor: "pointer" }}>
-                  <input type="checkbox" checked={footageList().includes(src.id)} onChange={() => toggleFootage(src.id)} />
+                <label
+                  key={src.id}
+                  title={src.disabled ? tr("Bientôt — fonctionnalité en cours de développement", "Coming soon — feature in development") : undefined}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    fontSize: 13,
+                    cursor: src.disabled ? "not-allowed" : "pointer",
+                    opacity: src.disabled ? 0.55 : 1,
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={!src.disabled && footageList().includes(src.id)}
+                    disabled={src.disabled}
+                    onChange={() => toggleFootage(src.id)}
+                  />
                   {src.label}
+                  {src.disabled && (
+                    <span
+                      className="badge"
+                      style={{ background: "var(--warning-soft)", color: "var(--warning)", fontSize: 9.5, padding: "1px 6px" }}
+                    >
+                      {tr("en développement", "in development")}
+                    </span>
+                  )}
                 </label>
               ))}
             </div>
