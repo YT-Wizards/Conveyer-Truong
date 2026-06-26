@@ -120,10 +120,26 @@ function contentCrop(clipPath: string): string | null {
 function renderBeat(
   beat: RenderBeat,
   outPath: string,
-  dim: { w: number; h: number; fps: number }
+  dim: { w: number; h: number; fps: number },
+  fade?: { inSec: number; outSec: number }
 ): void {
   const { w, h, fps } = dim;
   const frames = beatFrames(beat, fps);
+
+  // Phase 1 — optional dip-to-black transition, folded into THIS beat's existing
+  // encode (no extra ffmpeg pass) and LENGTH-NEUTRAL: the fades live inside the
+  // beat's own exact frame budget, so the drift-free telescoping invariant and the
+  // voiceover sync are untouched. Each side is clamped to beatDur/3 so fade-in and
+  // fade-out can never overlap on a very short beat. Empty string when off → the
+  // ffmpeg commands below are byte-identical to today.
+  const beatDurSec = frames / fps;
+  const maxFade = beatDurSec / 3;
+  const fin = fade ? Math.min(Math.max(0, fade.inSec), maxFade) : 0;
+  const fout = fade ? Math.min(Math.max(0, fade.outSec), maxFade) : 0;
+  const fadeParts: string[] = [];
+  if (fin > 0) fadeParts.push(`fade=t=in:st=0:d=${fin.toFixed(3)}`);
+  if (fout > 0) fadeParts.push(`fade=t=out:st=${(beatDurSec - fout).toFixed(3)}:d=${fout.toFixed(3)}`);
+  const fadeFx = fadeParts.length ? "," + fadeParts.join(",") : "";
   // Clone-pad well past the beat length so -frames:v always has enough input.
   const pad = `tpad=stop_mode=clone:stop_duration=15`;
   const fit = `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=${fps}`;
@@ -153,7 +169,7 @@ function renderBeat(
       `[0:v]${avPre}split=2[bgs][fgs];` +
         `[bgs]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},boxblur=32:2,setsar=1[bg];` +
         `[fgs]scale=${w}:${h}:force_original_aspect_ratio=decrease,setsar=1[fg];` +
-        `[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=${fps},${avDelay}${pad}[v]`,
+        `[bg][fg]overlay=(W-w)/2:(H-h)/2,fps=${fps},${avDelay}${pad}${fadeFx}[v]`,
       "-map", "[v]", "-frames:v", String(frames),
       ...encodeV(fps), outPath,
     ]);
@@ -169,7 +185,7 @@ function renderBeat(
       "-filter_complex",
       `[0:v]${avPre}scale=${halfW}:${h}:force_original_aspect_ratio=increase,crop=${halfW}:${h},setsar=1,fps=${fps},${avDelay}${pad}[l];` +
         `[1:v]scale=${halfW}:${h}:force_original_aspect_ratio=increase,crop=${halfW}:${h},setsar=1,fps=${fps}[r];` +
-        `[l][r]hstack=inputs=2[v]`,
+        `[l][r]hstack=inputs=2${fadeFx}[v]`,
       "-map", "[v]", "-frames:v", String(frames),
       ...encodeV(fps), outPath,
     ]);
@@ -180,7 +196,7 @@ function renderBeat(
   if (beat.visualPath) {
     runFfmpeg([
       "-stream_loop", "-1", "-i", beat.visualPath,
-      "-vf", fit, "-map", "0:v:0", "-frames:v", String(frames),
+      "-vf", fit + fadeFx, "-map", "0:v:0", "-frames:v", String(frames),
       ...encodeV(fps), outPath,
     ]);
     return;
@@ -204,18 +220,37 @@ export async function assembleStudioVideo(
   voiceoverPath: string,
   beats: RenderBeat[],
   outDir: string,
-  resolution?: string
+  resolution?: string,
+  sceneTransitions?: boolean
 ): Promise<string> {
   const beatsDir = path.join(outDir, "beats");
   fs.mkdirSync(beatsDir, { recursive: true });
   const dim = dims(resolution);
   log(runId, "info", `Compositing ${beats.length} beats over the voiceover (${dim.w}x${dim.h})`, { stage: "assemble" });
 
+  // Phase 1 — optional dip-to-black transitions. OFF (default) → fade={in:0,out:0}
+  // for every beat → renderBeat emits today's exact ffmpeg commands. Internal beats
+  // fade in AND out; first beat never fades in, last beat never fades out (the video
+  // doesn't start/end from black). Length-neutral: concat + voiceover mux below are
+  // untouched, so timing/sync are byte-identical.
+  // Per-run toggle (Create Video → Advanced Options) wins when set; otherwise fall
+  // back to the global SCENE_TRANSITIONS default (off). Duration stays global (ms).
+  const tv = (getSetting("SCENE_TRANSITIONS") || "off").trim().toLowerCase();
+  const globalOn = tv === "on" || tv === "1" || tv === "true";
+  const transitionsOn = sceneTransitions ?? globalOn;
+  const transitionSec = transitionsOn ? Math.max(0, Number(getSetting("SCENE_TRANSITION_MS") || "300")) / 1000 : 0;
+  if (transitionsOn) log(runId, "info", `Scene transitions ON — dip-to-black ${Math.round(transitionSec * 1000)}ms`, { stage: "assemble" });
+
   const clipPaths: string[] = [];
-  for (const beat of beats) {
+  for (let i = 0; i < beats.length; i++) {
+    const beat = beats[i];
+    const fade = {
+      inSec: transitionSec > 0 && i > 0 ? transitionSec : 0,
+      outSec: transitionSec > 0 && i < beats.length - 1 ? transitionSec : 0,
+    };
     const clip = path.join(beatsDir, `beat_${String(clipPaths.length).padStart(4, "0")}.mp4`);
     try {
-      renderBeat(beat, clip, dim);
+      renderBeat(beat, clip, dim, fade);
       clipPaths.push(clip);
     } catch (e) {
       // A skipped beat would shift every later beat off the narration — render

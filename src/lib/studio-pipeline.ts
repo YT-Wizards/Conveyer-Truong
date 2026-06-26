@@ -42,6 +42,8 @@ interface StudioConfig {
   aiStyle: string | undefined;
   format: string | undefined;
   visualPrompt: string | undefined;
+  /** Per-run dip-to-black toggle (Create Video → Advanced). undefined → global default. */
+  sceneTransitions: boolean | undefined;
 }
 
 function readConfig(runId: string): StudioConfig {
@@ -60,6 +62,7 @@ function readConfig(runId: string): StudioConfig {
     aiStyle: typeof cfg.aiStyle === "string" && cfg.aiStyle.trim() ? cfg.aiStyle.trim() : undefined,
     format: typeof cfg.format === "string" && /^\d+\s*[x×]\s*\d+$/i.test(cfg.format) ? cfg.format.trim() : undefined,
     visualPrompt: typeof cfg.visualPrompt === "string" && cfg.visualPrompt.trim() ? cfg.visualPrompt.trim() : undefined,
+    sceneTransitions: typeof cfg.sceneTransitions === "boolean" ? cfg.sceneTransitions : undefined,
   };
 }
 
@@ -162,6 +165,13 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
     // must fit the overall context, not just its own sentence.
     const videoContext = script.replace(/\s+/g, " ").trim().slice(0, 400);
 
+    // Observability only (Patch 2.0b): realized visual source per beat, keyed by
+    // beat.index. "real" = stock/footage hit (res.kind !== "ai"), "ai" = generated
+    // (res.kind === "ai"). Beats absent from the map either are avatar-only (no
+    // visual) or failed retrieval and were filled from a neighbour (failed_or_reused).
+    // Writing from the parallel .map callbacks is safe — JS is single-threaded.
+    const actualSource = new Map<number, "real" | "ai">();
+
     const renderBeats: RenderBeat[] = await Promise.all(
       beats.map(async (beat): Promise<RenderBeat> => {
         let visualPath: string | null = null;
@@ -173,6 +183,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
             const out = path.join(brollDir, `beat_${String(beat.index).padStart(4, "0")}.mp4`);
             const res = await limitVisual(() => acquireVisual(runId, beat, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext }));
             visualPath = res.path;
+            actualSource.set(beat.index, res.kind === "ai" ? "ai" : "real");
           } catch (e) {
             log(runId, "warn", `Beat ${beat.index} visual failed (${(e as Error).message.slice(0, 120)}) — will reuse a neighbour`, {
               stage: "visual",
@@ -201,6 +212,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
                 const out = path.join(brollDir, `beat_${String(beat.index).padStart(4, "0")}.mp4`);
                 const res = await limitVisual(() => acquireVisual(runId, { ...beat, source: beat.source }, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format }));
                 visualPath = res.path;
+                actualSource.set(beat.index, res.kind === "ai" ? "ai" : "real");
               } catch {
                 visualPath = null; // filled from the nearest good visual after all beats resolve
               }
@@ -237,8 +249,36 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
       log(runId, "info", `${reused} beat(s) reused a neighbouring visual (no black screens)`, { stage: "visual" });
     }
 
+    // 3c. Observability only (Patch 2.0b): planned vs realized source split.
+    // Denominator = the planner's exact non-avatar visual beats. failed_or_reused
+    // counts visual beats with no directly-resolved source (retrieval threw → filled
+    // from a neighbour). avatar→broll degrades can make actual_* exceed planned_*.
+    const visualBeats = renderBeats.filter((b) => b.layout !== "avatar");
+    const plannedReal = visualBeats.filter((b) => b.source === "real").length;
+    const plannedAi = visualBeats.filter((b) => b.source === "ai").length;
+    let actualReal = 0;
+    let actualAi = 0;
+    let fallbacksRealToAi = 0;
+    let failedOrReused = 0;
+    for (const b of visualBeats) {
+      const got = actualSource.get(b.index);
+      if (got === undefined) failedOrReused++;
+      else if (got === "ai") {
+        actualAi++;
+        if (b.source === "real") fallbacksRealToAi++;
+      } else actualReal++;
+    }
+    log(
+      runId,
+      "info",
+      `FINAL SOURCE RATIO: planned_real=${plannedReal} planned_ai=${plannedAi} | ` +
+        `actual_real=${actualReal} actual_ai=${actualAi} | ` +
+        `fallbacks_real_to_ai=${fallbacksRealToAi} | failed_or_reused=${failedOrReused}`,
+      { stage: "visual" }
+    );
+
     // 4. Composite over the master voiceover.
-    const finalPath = await assembleStudioVideo(runId, voiceover.filePath, renderBeats, runDir, cfg.format);
+    const finalPath = await assembleStudioVideo(runId, voiceover.filePath, renderBeats, runDir, cfg.format, cfg.sceneTransitions);
     updateRun.run("done", finalPath, runId);
     log(runId, "success", "Pipeline complete", { stage: "pipeline", data: { finalPath } });
   } catch (e) {

@@ -328,6 +328,11 @@ export const ALL_GROUPS: Group[] = [
         examples: "24, 30, 60",
       },
       {
+        key: "SCENE_TRANSITION_MS",
+        desc: "Dip-to-black duration per side, in milliseconds. The ON/OFF toggle is per video on the Create Video screen (Advanced options); this only sets how long each fade is. Automatically shortened on very short beats so the fades never overlap.",
+        examples: "200 = quick  ·  300 = default  ·  500 = slow",
+      },
+      {
         key: "TRANSITION_DURATION",
         desc: "Crossfade length between scenes in seconds. 0.5 is a gentle blend. 1.0 is more cinematic and smooths over short clips. 0 disables transitions (instant cuts — faster to render but abrupt).",
         examples: "0.5 = smooth  ·  1.0 = cinematic  ·  0 = no transitions",

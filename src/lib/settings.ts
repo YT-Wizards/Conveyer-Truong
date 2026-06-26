@@ -69,6 +69,8 @@ export const SETTING_KEYS = [
   // ── Video assembly (FFmpeg) ───────────────────────────────────────
   "VIDEO_RESOLUTION",        // e.g. 1920x1080
   "VIDEO_FPS",               // 24 / 30 / 60
+  "SCENE_TRANSITIONS",       // Phase 1: "on" = dip-to-black between scenes/beats; "off" (default) = hard cuts, byte-identical to today.
+  "SCENE_TRANSITION_MS",     // Phase 1: dip-to-black duration per side (ms). Clamped to beatDur/3 on short beats. Default 300.
   "SCENE_DURATION_SECONDS",  // fallback duration when TTS length is unknown
   "TRANSITION_DURATION",     // crossfade between scenes in seconds (0 = none)
   "SCENE_TAIL_SILENCE",      // silence appended to each clip's audio (seconds), creates breathing room between scenes
@@ -111,15 +113,31 @@ export const SETTING_KEYS = [
   "AVATAR_CONCURRENCY",        // parallel HeyGen avatar-clip jobs (default 2)
   "YT_DLP_ENABLED",            // "1" to allow the yt-dlp YouTube source (OFF by default — copyright risk)
   "YT_DLP_PATH",               // path to yt-dlp(.exe) if not on PATH
-  "YT_DLP_CC_ONLY",            // "1" (default) = only use Creative-Commons-licensed YouTube videos (reuse allowed). "0" = any (your risk).
+  "YT_DLP_CC_ONLY",            // DEPRECATED — CC gating removed; retained for backward compat but no longer read. Default "0".
 
   // ── AI provider (kie.ai nano-banana/Veo, or 69labs Grok) ──────────
   "AI_PROVIDER",               // kie | 69labs — engine for AI b-roll + avatar-from-text image
   "KIE_API_KEY",               // kie.ai API key (nano-banana images, Veo video)
   "KIE_IMAGE_MODEL",           // kie.ai image model id (nano-banana)
   "KIE_VIDEO_MODEL",           // kie.ai video model id (Veo)
-  "KIE_AI_MEDIA",              // auto (per-beat routing) | image (force nano-banana stills) | video (force Veo)
+  "KIE_AI_MEDIA",              // image (force nano-banana stills — DEFAULT, Veo off) | video (force Veo) | auto (per-beat routing)
   "SMART_ASSIGN",              // 0 (positional spread) | 1 (content-aware real/AI assignment by queryType+aiMedia)
+  "PLAN_QUERY_TRIM",           // WI-13: 1 = strip non-depictable abstract/economic tails (e.g. "scaling energy output") from the footage query so search isn't pulled off-topic. 0 = off. Default 1.
+  "YT_ROUTING",                // 0 (legacy: YouTube = end-fallback for all real beats) | 1 (entity beats → YouTube-first, generic → no YouTube)
+  "YT_DEBUG",                  // 0 (off) | 1 (diagnostics: log YouTube segment/scoring metadata + save scored frames to DATA_DIR/debug_frames)
+  "YT_SEGMENT",                // 0 (blind offset) | 1 (Phase 1A: localize the download window via the video's CHAPTERS; falls back to offset on no match)
+  "YT_PREFER",                 // 0 (off) | 1 (Y1: contemporary beats → YouTube-first too, not just archival; requires YT_ROUTING=1; conceptual still AI)
+  "YT_MATCH_THRESHOLD",        // DEPRECATED (WI-4) — per-frame consensus bar; no longer read (YT_CLIP_THRESHOLD replaces it). Retained for backward compat.
+  "YT_CANDIDATES",             // M1: max YouTube candidates scored per beat before stock fallback (1–12). Higher = more YouTube, more latency. Default 6 (WI-10 deep sweep).
+  "YT_CLIP_THRESHOLD",         // WI-4: clip acceptance bar (0–100) on clipScore = mean(frames) − YT_DEAD_PENALTY·deadCount. Default 64.
+  "YT_DEAD_FRAME",             // WI-4: a frame scored below this is "dead" (black/wrong/absent). Default 25.
+  "YT_DEAD_PENALTY",           // WI-4: clipScore penalty per dead frame. Default 8.
+  "YT_EXCELLENT",              // WI-4: clipScore at/above which best-of-N early-exits (accept immediately). Default 85.
+  "YT_SEGMENT_RETRIES",        // WI-9: on a text-vetoed but RELEVANT clip, max extra windows of the SAME video to try for a text-free segment. 0 = off. Default 1.
+  "YT_BROLL_SHAPING",          // WI-10: 1 = bias contemporary search+ranking toward b-roll/cinematic sources and downrank news/explainer (less burned-in text). 0 = off (legacy ranking). Default 1.
+  "YT_CROP_RECOVERY",          // WI-11: 1 = when a RELEVANT clip is text-vetoed and segment-retry fails, crop out a lower/upper caption strip + zoom-to-fill and re-score (text gone → keep). 0 = off. Default 1.
+  "YT_CROP_FRACTION",          // WI-11: fraction of frame height removed as the caption strip on a crop-recovery (0.10–0.40). Default 0.22.
+  "YT_HEAD_VETO",              // R1: 1 = hard-veto a YouTube clip on ANY frame whose primary content is a THIRD-PARTY talking-head/presentation (-2 sentinel, like the text veto); carve-out keeps the named subject's own footage. 0 = off. Default 0.
   "AI_IMAGE_STYLE",            // default style suffix for AI image/video prompts (channel can override)
 
   // ── Reliability / scaling ─────────────────────────────────────────
@@ -266,6 +284,8 @@ export const DEFAULTS: Record<SettingKey, string> = {
   // Video assembly
   VIDEO_RESOLUTION: "1920x1080",
   VIDEO_FPS: "30",
+  SCENE_TRANSITIONS: "off",
+  SCENE_TRANSITION_MS: "300",
   SCENE_DURATION_SECONDS: "5",
   TRANSITION_DURATION: "0.5",
   SCENE_TAIL_SILENCE: "0.4",
@@ -308,15 +328,31 @@ export const DEFAULTS: Record<SettingKey, string> = {
   AVATAR_CONCURRENCY: "2",
   YT_DLP_ENABLED: "",
   YT_DLP_PATH: "",
-  YT_DLP_CC_ONLY: "1",
+  YT_DLP_CC_ONLY: "0",
 
   // AI provider
   AI_PROVIDER: "kie",
   KIE_API_KEY: "",
   KIE_IMAGE_MODEL: "google/nano-banana",
   KIE_VIDEO_MODEL: "veo3_fast",
-  KIE_AI_MEDIA: "auto",
+  KIE_AI_MEDIA: "image",
   SMART_ASSIGN: "0",
+  PLAN_QUERY_TRIM: "1",
+  YT_ROUTING: "0",
+  YT_DEBUG: "0",
+  YT_SEGMENT: "0",
+  YT_PREFER: "0",
+  YT_MATCH_THRESHOLD: "72",
+  YT_CANDIDATES: "6",
+  YT_CLIP_THRESHOLD: "64",
+  YT_DEAD_FRAME: "25",
+  YT_DEAD_PENALTY: "8",
+  YT_EXCELLENT: "85",
+  YT_SEGMENT_RETRIES: "1",
+  YT_BROLL_SHAPING: "1",
+  YT_CROP_RECOVERY: "1",
+  YT_CROP_FRACTION: "0.22",
+  YT_HEAD_VETO: "0",
   AI_IMAGE_STYLE: "cinematic, photo realistic, natural lighting, documentary",
 
   // Reliability / scaling

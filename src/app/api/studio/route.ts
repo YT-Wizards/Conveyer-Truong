@@ -33,6 +33,7 @@ interface Body {
   realPercent?: number;
   aiStyle?: string;
   visualPrompt?: string;
+  sceneTransitions?: boolean;
 }
 
 export async function POST(req: Request) {
@@ -90,6 +91,7 @@ export async function POST(req: Request) {
     visualPrompt: body.visualPrompt ?? channel?.visual_prompt ?? undefined,
     format: channel?.format,
     channelId: channel?.id,
+    sceneTransitions: typeof body.sceneTransitions === "boolean" ? body.sceneTransitions : undefined,
   };
 
   insertRun.run(id, body.title?.trim() || null, folderName, script, JSON.stringify(config));

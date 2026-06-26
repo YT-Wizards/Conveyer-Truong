@@ -23,6 +23,10 @@ import type { WordTiming } from "./elevenlabs-voiceover";
 
 export type BeatLayout = "avatar" | "split" | "broll";
 
+/** Content domain of a beat (Patch 2.3a). DIAGNOSTIC ONLY — classified by keyword
+ * and logged; not yet read by any routing/scoring/assignment logic. */
+export type Domain = "history" | "finance" | "ai" | "startup" | "business" | "generic";
+
 export interface Beat {
   index: number;
   startMs: number;
@@ -41,6 +45,12 @@ export interface Beat {
   queryType?: "entity" | "generic" | "abstract";
   /** Which visual engine fills the B-roll. Ignored when layout = avatar. */
   source: "real" | "ai";
+  /** Keyword-classified content domain (Patch 2.3a). DIAGNOSTIC ONLY — logged for
+   * observability, read by nothing yet (routing stays domain-blind until 2.3b). */
+  domain?: Domain;
+  /** Planner's per-beat footage-intent (Patch 2.4a). Drives modality routing in 2.4b
+   * (archival → YouTube-first); undefined → today's behavior. */
+  footageKind?: "archival" | "contemporary" | "conceptual";
 }
 
 const SENTENCE_END = /[.!?]["')\]]?$/;
@@ -124,6 +134,7 @@ interface GeminiQuery {
   ai_prompt?: string;
   ai_media?: string;
   query_type?: string;
+  footage_kind?: string;
 }
 
 export interface PlannedVisual {
@@ -136,6 +147,8 @@ export interface PlannedVisual {
   /** Planner's per-beat source-routing class (Patch 1: diagnostics only — NOT
    * yet consumed by any routing logic). Undefined when absent/invalid. */
   queryType?: "entity" | "generic" | "abstract";
+  /** Planner's per-beat footage-intent (Patch 2.4a). Undefined when absent/invalid. */
+  footageKind?: "archival" | "contemporary" | "conceptual";
 }
 
 /**
@@ -204,14 +217,24 @@ function buildPlanPrompt(
     `If the scene communicates well as a still frame, choose "image" (e.g. product packshots, shelves, labels, comparisons, before/after, static compositions). ` +
     `Do NOT choose "video" merely because motion looks nicer. When unsure, choose "image".\n` +
     `- "query_type": exactly one of "entity", "generic", or "abstract", classifying what KIND of footage best fits this beat. ` +
-    `"entity" = a SPECIFIC real-world thing: a named brand/product/store, a famous person, a specific named place or landmark, a historical event or era ` +
-    `(e.g. "Roman Colosseum in 1970", "Walmart detergent aisle", "Tesla factory interior", "Elon Musk presentation"). ` +
+    `Judge by WHAT MUST APPEAR ON SCREEN and whether ordinary stock can supply it — NOT by which proper nouns appear in the sentence. ` +
+    `"entity" = the on-screen subject is a SPECIFIC, nameable real-world thing whose exact identity matters and that generic stock CANNOT substitute: ` +
+    `a named famous person (e.g. Richard Nixon), a specific landmark or building (e.g. Eiffel Tower, Berlin Wall, Roman Colosseum), ` +
+    `a branded product/store/logo (e.g. Walmart aisle, Tesla factory), or an iconic datable event with known archival footage (e.g. the moon landing). ` +
+    `IMPORTANT EXCLUSION: if the sentence merely MENTIONS a country, organization, or economic/historical event but the VISUAL is a generic depictable subject ` +
+    `(gold bars, bank vault, money, offices, trading floors, maps, crowds), classify "generic" — NOT "entity". ` +
+    `e.g. "France moved gold reserves from foreign banks" -> generic (visual = gold bars / bank vault, well covered by stock). ` +
     `"generic" = a common, unbranded scene, environment, object, or action that ordinary stock footage covers well ` +
-    `(e.g. "beach sunset", "person typing on laptop", "washing machine spinning", "city traffic"). ` +
+    `(e.g. "beach sunset", "person typing on laptop", "washing machine spinning", "city traffic", "gold bars in a vault"). ` +
     `"abstract" = a scientific, microscopic, conceptual, or process scene that real footage rarely provides and AI suits better ` +
     `(e.g. "molecules colliding", "surfactants dissolving grease", "energy waves", "particle interactions", "chemical reaction"). ` +
-    `When unsure between entity and generic, prefer "generic"; when unsure between generic and abstract, prefer "generic".\n\n` +
-    `Return STRICTLY a JSON array, one object per line IN ORDER: {"index": <int>, "visual_query": "<string>", "ai_prompt": "<string>", "ai_media": "<image|video>", "query_type": "<entity|generic|abstract>"}. No markdown.`
+    `When unsure between entity and generic, prefer "generic"; when unsure between generic and abstract, prefer "generic".\n` +
+    `- "footage_kind": exactly one of "archival", "contemporary", or "conceptual", deciding WHICH REAL-WORLD FOOTAGE SOURCE best fits — judged by WHERE usable footage of this subject actually exists. ` +
+    `"archival" = a historical event, era, or figure whose real footage is OLD broadcast/newsreel/documentary material (e.g. "Berlin Wall falling 1989", "Apollo 11 launch", "Nixon resignation", "Chernobyl 1986", WWII, the Cold War) — found on archives/YouTube, NOT modern stock. ` +
+    `"contemporary" = a MODERN real-world subject whose footage is present-day B-roll on stock libraries (e.g. data centers, NVIDIA chips, office workers, trading floors, factories, city streets, products) — even if a modern brand/person is named. ` +
+    `"conceptual" = no real footage exists; a scientific/microscopic/abstract/process visual better generated by AI (e.g. "molecules colliding", "neural network visualization", "energy waves") — typically aligns with query_type "abstract". ` +
+    `Judge by the ERA and AVAILABILITY of real footage, NOT the topic: a modern company is "contemporary", a 20th-century event is "archival". When unsure between archival and contemporary, prefer "contemporary".\n\n` +
+    `Return STRICTLY a JSON array, one object per line IN ORDER: {"index": <int>, "visual_query": "<string>", "ai_prompt": "<string>", "ai_media": "<image|video>", "query_type": "<entity|generic|abstract>", "footage_kind": "<archival|contemporary|conceptual>"}. No markdown.`
   );
 }
 
@@ -226,7 +249,11 @@ async function requestPlanChunk(prompt: string, runId: string, apiKey: string, m
     contents: [{ role: "user", parts: [{ text: prompt }] }],
     generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 20000, thinkingConfig: { thinkingBudget: 0 } },
   });
-  const ladder = [...new Set([model, "gemini-2.5-flash", "gemini-2.5-flash-lite"])];
+  // Cross-GENERATION fallback: a 503 "high demand" spike usually hits one model FAMILY at once,
+  // so failing over within 2.5 (flash → flash-lite) doesn't help — both are overloaded together.
+  // Adding the 2.0 family (separate capacity pool) lets a 2.5-wide spike fail over to a model that
+  // is likely still serving. 404 on an unavailable model is treated as transient → climbs onward.
+  const ladder = [...new Set([model, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.0-flash-lite"])];
   let lastErr = "";
   for (let attempt = 0; attempt < 5; attempt++) {
     // Advance the ladder every attempt — never re-hit the same (possibly
@@ -307,7 +334,15 @@ async function planVisualQueries(
           } else if (q.query_type != null) {
             log(runId, "debug", `Beat ${q.index}: planner query_type invalid/ignored ("${q.query_type}")`, { stage: "plan" });
           }
-          out.set(q.index, { query: q.visual_query.trim(), aiPrompt: q.ai_prompt?.trim() || undefined, aiMedia, queryType });
+          // Strict whitelist: only archival/contemporary/conceptual survive (Patch 2.4a).
+          const f = q.footage_kind?.trim().toLowerCase();
+          const footageKind = f === "archival" || f === "contemporary" || f === "conceptual" ? f : undefined;
+          if (footageKind) {
+            log(runId, "debug", `Beat ${q.index}: planner footage_kind=${footageKind}`, { stage: "plan" });
+          } else if (q.footage_kind != null) {
+            log(runId, "debug", `Beat ${q.index}: planner footage_kind invalid/ignored ("${q.footage_kind}")`, { stage: "plan" });
+          }
+          out.set(q.index, { query: q.visual_query.trim(), aiPrompt: q.ai_prompt?.trim() || undefined, aiMedia, queryType, footageKind });
         }
       }
     }
@@ -333,14 +368,133 @@ const STOPWORDS = new Set(
     "over under then than so just most more very really there here i me my do does did have has had not no yes if then " +
     "this video understand end").split(/\s+/)
 );
+// WI-7 — narration words that hurt FOOTAGE search (temporal, vague quantifiers, narrative verbs,
+// abstract connectives, common capitalized sentence-starters). Dropped from the Gemini-503 fallback
+// query so concrete nouns + named entities lead. Kept conservative to avoid stripping the subject.
+const QUERY_FILLER = new Set(
+  ("last first years year ago today now future past recently century decade era moment time age " +
+   "many much most several few some every entire whole across toward through within beyond " +
+   "becoming became become transformed transforming transformation shift shifting resembles believed " +
+   "started starting powering operating investing pushed considered established understood designed " +
+   "inside over meanwhile however despite yet also often where while modern next generation whose aggressively heavily").split(/\s+/)
+);
+// Narration → FOOTAGE-shaped fallback query (used only when Gemini planning is unavailable). Leads
+// with named entities (capitalized proper nouns: NVIDIA, Tesla, "Jensen Huang"), drops STOPWORDS +
+// QUERY_FILLER, caps short so YouTube search isn't over-constrained. Never returns empty.
 function keywordsFrom(text: string): string {
-  const words = text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .split(/\s+/)
-    .filter(Boolean);
+  // 1. Named entities — capitalized proper-noun tokens in ORIGINAL case, minus stop/filler/starters.
+  const entities: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of text.split(/\s+/)) {
+    const t = raw.replace(/[^\p{L}\p{N}&]/gu, "");
+    const low = t.toLowerCase();
+    if (t.length > 1 && /^\p{Lu}/u.test(t) && !STOPWORDS.has(low) && !QUERY_FILLER.has(low) && !seen.has(low)) {
+      seen.add(low);
+      entities.push(t);
+    }
+  }
+  // 2. Remaining content words — lowercased, minus stopwords + filler (and entities already taken).
+  const words = text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
+  const content = words.filter((w) => w.length > 2 && !STOPWORDS.has(w) && !QUERY_FILLER.has(w) && !seen.has(w));
+  // 3. Entity-first, capped at 5 (short = less over-constrained search). Never empty.
+  const chosen = [...entities, ...content].slice(0, 5);
+  if (chosen.length) return chosen.join(" ");
   const kept = words.filter((w) => w.length > 2 && !STOPWORDS.has(w));
-  return (kept.length ? kept : words).slice(0, 8).join(" ");
+  return (kept.length ? kept : words).slice(0, 6).join(" ");
+}
+
+// WI-13 — non-depictable abstract/economic/rhetorical tail words. Gemini sometimes keeps a
+// correct concrete subject but appends one of these (e.g. "Battery production lines scaling
+// energy output"), which pulls FOOTAGE search off-topic (→ BESS/solar/physics). We strip ONLY
+// these from the footage query; concrete depictable nouns (infrastructure, data center, factory,
+// robots, energy, chips, …) are deliberately NOT listed. Conservative by design.
+const ABSTRACT_QUERY_TERMS = new Set(
+  ("scaling scale output powering revolution transformation future era race growth demand " +
+   "optimization integration efficiency productivity innovation ecosystem landscape backbone " +
+   "frontier paradigm breakthrough intelligence").split(/\s+/)
+);
+/**
+ * WI-13 — trim non-depictable abstract tails from a FOOTAGE query so search stays on-subject.
+ * Removes ABSTRACT_QUERY_TERMS tokens (case-insensitive), preserving order + original casing of
+ * the rest (named entities kept). FAIL-SAFE: if trimming would leave < 2 words, return the
+ * original unchanged — never empty, never reduced to noise. Punctuation-light split on whitespace.
+ */
+function shapeFootageQuery(query: string): string {
+  const tokens = query.split(/\s+/).filter(Boolean);
+  const kept = tokens.filter((t) => !ABSTRACT_QUERY_TERMS.has(t.replace(/[^\p{L}\p{N}&]/gu, "").toLowerCase()));
+  return kept.length >= 2 ? kept.join(" ") : query;
+}
+
+// ── Domain classification (Patch 2.3a) — DIAGNOSTIC ONLY ───────────────────
+// Keyword tables per domain. Resolution is PRECEDENCE-FIRST: the FIRST domain in
+// DOMAIN_ORDER with any keyword match wins (match count ignored); no match →
+// "generic". Sets are disambiguated on overlap cases (valuation→startup,
+// market→finance, "tesla" omitted from ai) so mixed beats resolve as specified.
+// Read by NOTHING — routing/scoring stay domain-blind until 2.3b.
+const DOMAIN_KEYWORDS: Record<Exclude<Domain, "generic">, string[]> = {
+  history: ["archival", "newsreel", "war", "world war", "wwii", "ancient", "revolution",
+    "dynasty", "cold war", "apollo", "soviet", "nazi", "empire", "historic", "historical", "vintage",
+    // Iconic named events/landmarks (keyword coverage is necessarily partial — see Q6;
+    // real beats also carry narration + dates, which the 18xx/19xx year rule catches).
+    "berlin wall", "chernobyl", "moon landing", "pearl harbor", "hiroshima", "vietnam",
+    "titanic", "holocaust", "great depression", "renaissance", "colosseum", "pyramid", "cuban missile"],
+  finance: ["federal reserve", "fed", "interest rate", "central bank", "inflation", "earnings",
+    "stock", "bond", "yield", "gold reserve", "market", "hedge fund", "goldman sachs", "gdp", "recession"],
+  ai: ["artificial intelligence", "machine learning", "neural", "llm", "gpu", "chip", "silicon",
+    "semiconductor", "data center", "model training", "accelerator", "nvidia", "openai", "inference", "ai"],
+  startup: ["startup", "series a", "series b", "series c", "seed round", "pre-seed", "venture",
+    "vc", "founder", "valuation", "funding", "ipo", "unicorn", "pitch deck", "y combinator", "cap table"],
+  business: ["warehouse", "logistics", "supply chain", "production line", "factory", "retail",
+    "company", "ceo", "revenue", "manufacturing", "operation", "headquarters", "employee"],
+};
+// Precedence order (history is routing-critical for 2.3b, so it leads).
+const DOMAIN_ORDER: Exclude<Domain, "generic">[] = ["history", "finance", "ai", "startup", "business"];
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// One word-boundary regex per domain (built once). Trailing `s?` tolerates plurals
+// so "chip"→"chips", "gpu"→"gpus", "stock"→"stocks" all match.
+const DOMAIN_REGEX = (() => {
+  const m = {} as Record<Exclude<Domain, "generic">, RegExp>;
+  for (const d of DOMAIN_ORDER) m[d] = new RegExp(`\\b(${DOMAIN_KEYWORDS[d].map(escapeRe).join("|")})s?\\b`, "i");
+  return m;
+})();
+// Historical year markers (18xx/19xx only — modern 20xx is not "history").
+const HISTORY_YEAR = /\b(18|19)\d{2}\b/;
+/**
+ * Keyword-classify a beat's text into one content domain (Patch 2.3a, diagnostic).
+ * Pure + total: empty/odd input → "generic"; never throws.
+ */
+export function classifyDomain(text: string): Domain {
+  const hay = (text || "").toLowerCase();
+  if (!hay.trim()) return "generic";
+  for (const d of DOMAIN_ORDER) {
+    if (DOMAIN_REGEX[d].test(hay) || (d === "history" && HISTORY_YEAR.test(hay))) return d;
+  }
+  return "generic";
+}
+
+/**
+ * Fix 1 — coarse footage_kind derived from the (locally-computed, always-present) domain,
+ * used ONLY as a fallback when the planner omitted footage_kind (Gemini 503 chunk). Recovers
+ * those beats into footage_kind-based routing instead of dropping them out of YT_PREFER.
+ * history → archival; modern domains → contemporary; generic → undefined (keep today's behavior).
+ * Pure + total; never throws.
+ */
+function coarseFootageKind(domain: Domain, text: string): "archival" | "contemporary" | undefined {
+  switch (domain) {
+    case "history":
+      // WI-3 — only YEAR-confirmed history (18xx/19xx) routes to archival. Keyword-only
+      // history is noisy ("NVIDIA gaming…" → history), and mislabeling a modern beat as
+      // archival (when Fix 1 fires on a Gemini-plan blackout) sends it down the wrong
+      // YouTube path. No year → treat as contemporary.
+      return HISTORY_YEAR.test(text) ? "archival" : "contemporary";
+    case "finance":
+    case "ai":
+    case "startup":
+    case "business":
+      return "contemporary";
+    default:
+      return undefined; // generic → leave undefined (unchanged routing)
+  }
 }
 
 /** Evenly-spread `count` indices across `total` (always includes 0 if count>0). */
@@ -468,12 +622,19 @@ export async function planBeats(
   );
 
   // 3. Assemble beats with layout.
+  const trimQuery = getSetting("PLAN_QUERY_TRIM") === "1"; // WI-13
   const beats: Beat[] = base.map((b) => {
     let layout: BeatLayout = "broll";
     if (avatarSet.has(b.index)) layout = fullSet.has(b.index) ? "avatar" : "split";
     const planned = queries.get(b.index);
-    const visualQuery = layout === "avatar" ? "" : planned?.query || keywordsFrom(b.text);
-    return { ...b, layout, visualQuery, aiPrompt: planned?.aiPrompt, aiMedia: planned?.aiMedia, queryType: planned?.queryType, source: "ai" };
+    const rawQuery = layout === "avatar" ? "" : planned?.query || keywordsFrom(b.text);
+    // WI-13 — strip non-depictable abstract tails (e.g. "scaling energy output") so footage
+    // search stays on-subject. Fail-safe inside shapeFootageQuery; AI prompt left untouched.
+    const visualQuery = rawQuery && trimQuery ? shapeFootageQuery(rawQuery) : rawQuery;
+    if (visualQuery !== rawQuery) log(opts.runId, "debug", `Beat ${b.index}: query-trim "${rawQuery}" → "${visualQuery}"`, { stage: "plan" });
+    // Patch 2.3a — diagnostic domain from visualQuery + narration ONLY (no aiPrompt).
+    const domain = classifyDomain(`${visualQuery} ${b.text}`);
+    return { ...b, layout, visualQuery, aiPrompt: planned?.aiPrompt, aiMedia: planned?.aiMedia, queryType: planned?.queryType, source: "ai", domain, footageKind: planned?.footageKind ?? coarseFootageKind(domain, `${visualQuery} ${b.text}`) };
   });
 
   // 4. Assign real vs AI across the visual beats (broll + split). SMART_ASSIGN=1
@@ -494,6 +655,8 @@ export async function planBeats(
     } else if (b.source === "ai") {
       log(opts.runId, "debug", `Beat ${b.index}: source=ai (planner ratio assignment, ordinal=${ordinal}, realPercent=${opts.realPercent})`, { stage: "plan" });
     }
+    // Patch 2.3a/2.4a — diagnostic: log the classified domain + planner footage_kind per visual beat.
+    log(opts.runId, "debug", `Beat ${b.index}: domain=${b.domain ?? "generic"} footage_kind=${b.footageKind ?? "—"} (query="${b.visualQuery}")`, { stage: "plan" });
     ordinal++;
   }
 
@@ -501,10 +664,14 @@ export async function planBeats(
   for (const b of beats) c[b.layout]++;
   const realN = beats.filter((b) => b.layout !== "avatar" && b.source === "real").length;
   const aiN = beats.filter((b) => b.layout !== "avatar" && b.source === "ai").length;
+  // Patch 2.3a — diagnostic domain histogram over visual beats (observability only).
+  const dom: Record<Domain, number> = { history: 0, finance: 0, ai: 0, startup: 0, business: 0, generic: 0 };
+  for (const b of beats) if (b.layout !== "avatar") dom[b.domain ?? "generic"]++;
   log(
     opts.runId,
     "success",
-    `Plan: ${beats.length} beats · avatar=${c.avatar} split=${c.split} broll=${c.broll} · real=${realN} ai=${aiN}`,
+    `Plan: ${beats.length} beats · avatar=${c.avatar} split=${c.split} broll=${c.broll} · real=${realN} ai=${aiN}` +
+      ` · domains: history=${dom.history} finance=${dom.finance} ai=${dom.ai} startup=${dom.startup} business=${dom.business} generic=${dom.generic}`,
     { stage: "plan" }
   );
   return beats;

@@ -38,6 +38,8 @@ export interface VisualResult {
   kind: "video" | "image" | "ai";
   provider: string;
   attribution?: { author?: string | null; sourceUrl?: string; license?: string | null };
+  /** Diagnostics only (YT_DEBUG) — populated by downloadYouTube; never affects behavior. */
+  ytDebug?: { id: string; title?: string; durationSec?: number; segStart: number; segEnd: number };
 }
 
 type ProviderKind = "video" | "image";
@@ -393,109 +395,308 @@ async function ensureYtDlp(runId: string): Promise<string | null> {
   }
 }
 
+interface VideoMeta {
+  durationSec?: number;
+  /** Phase 1A — chapter markers for segment localization (empty when none). */
+  chapters: { start: number; title: string }[];
+}
 /**
- * Read a YouTube video's license via yt-dlp metadata (no download). Returns true
- * only for Creative Commons ("reuse allowed"). Used to keep the YouTube source to
- * CC-licensed clips by default, which the uploader explicitly allowed others to
- * reuse — dramatically lower Content-ID / copyright risk than arbitrary videos.
+ * Read a YouTube video's metadata via ONE yt-dlp `--dump-json` (no download): duration
+ * and chapters, for Phase 1A segment localization. Called ONLY when chapter localization
+ * is enabled (YT_SEGMENT) — the license/CC check was removed (CC no longer gates), so this
+ * is no longer on the default path.
  */
-function youtubeIsCC(bin: string, id: string): boolean {
+function fetchVideoMeta(bin: string, id: string): VideoMeta {
   const r = spawnSync(
     bin,
     ["--dump-json", "--skip-download", "--no-warnings", "--no-playlist", `https://www.youtube.com/watch?v=${id}`],
     { encoding: "utf8", timeout: 45000, maxBuffer: 32 * 1024 * 1024 }
   );
-  if (r.status !== 0 || !r.stdout) return false;
+  if (r.status !== 0 || !r.stdout) return { chapters: [] };
   try {
-    const j = JSON.parse(r.stdout) as { license?: string | null };
-    return /creative commons/i.test(j.license ?? "");
+    const j = JSON.parse(r.stdout) as {
+      duration?: number;
+      chapters?: { start_time?: number; title?: string }[] | null;
+    };
+    const chapters = (j.chapters ?? [])
+      .map((c) => ({ start: Math.max(0, Math.floor(Number(c.start_time) || 0)), title: (c.title ?? "").trim() }))
+      .filter((c) => c.title.length > 0);
+    return { durationSec: j.duration, chapters };
   } catch {
-    return false;
+    return { chapters: [] };
   }
 }
+
+const chapterTokenize = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").split(/\s+/).filter(Boolean);
+/** Query keywords used for chapter matching (drop short tokens + stopwords). */
+function chapterQueryTokens(query: string): string[] {
+  return chapterTokenize(query).filter((t) => t.length > 2 && !IMG_STOPWORDS.has(t));
+}
+/**
+ * Score EVERY chapter by query-keyword/title overlap, highest first. Pure, no network.
+ * Shared by the localizer AND the YT_DEBUG diagnostic so both report identical numbers.
+ */
+function scoreChapters(query: string, chapters: { start: number; title: string }[]): { start: number; title: string; overlap: number }[] {
+  const qTokens = chapterQueryTokens(query);
+  return chapters
+    .map((ch) => {
+      const titleTokens = new Set(chapterTokenize(ch.title));
+      let overlap = 0;
+      for (const t of qTokens) if (titleTokens.has(t)) overlap++;
+      return { start: ch.start, title: ch.title, overlap };
+    })
+    .sort((a, b) => b.overlap - a.overlap); // stable: ties keep original (chronological) order
+}
+/**
+ * Phase 1A — chapter-based segment localization. Pick the chapter whose title best
+ * overlaps the beat query's keywords and return its start offset (+2s to clear the
+ * chapter's title-card cut), or null when there are no chapters / no keyword match
+ * (→ caller keeps the existing blind offset). Pure, no network. Behind YT_SEGMENT.
+ */
+function localizeByChapters(query: string, chapters: { start: number; title: string }[]): number | null {
+  if (chapters.length === 0) return null;
+  const best = scoreChapters(query, chapters)[0];
+  return best && best.overlap > 0 ? best.start + 2 : null;
+}
+
+// ── YouTube source-quality filters (Patch 1.8) ────────────────────────────
+// Applied to the flat-playlist candidate list BEFORE download (no extra calls).
+// HARD EXCLUSION — conservative clickbait/compilation/essay title markers. Does
+// NOT include "documentary" (BBC/DW/PBS archival sources use it legitimately).
+const YT_CLICKBAIT_TITLE =
+  /\btop\s?\d+\b|\breaction\b|\bexplained\b|\bexplainer\b|\bessay\b|\btier list\b|\bdebunk\b|\bshocking\b|you won'?t believe|truth about|history of|why governments hate|what they don'?t tell you/i;
+// HARD EXCLUSION (Patch 2.6) — low-quality formats that ytsearch surfaces once the CC
+// results-page narrowing is gone. HIGH-PRECISION markers only (unlikely in genuine
+// archival/news titles): YouTube Shorts hashtag, commentary/vlog/meme, livestream VODs.
+// Deliberately NOT bare "shorts"/"live" (would hit old-film "shorts"/"Live Aid").
+const YT_LOWQUALITY_TITLE =
+  /#shorts\b|\bvlog\b|\bcommentary\b|\bmemes?\b|\breacts\b|\blivestream\b|live\s?stream|\bsound effects?\b|\bsfx\b/i;
+// Music-topic channels: YouTube auto "Artist - Topic" + VEVO (channel-only — title
+// VEVO matching dropped per review to avoid false positives).
+const YT_MUSIC_CHANNEL = /\bvevo\b|-\s*topic$/i;
+// SOFT PREFERENCE — archival/news markers (title OR channel); reorders, never excludes.
+const YT_ARCHIVAL =
+  /\barchive\b|\barchival\b|\bnewsreel\b|\bfootage\b|\boriginal\b|\bbroadcast\b|\breuters\b|associated press|ap archive|c-?span|bbc archive|nbc news|cbs news|abc news/i;
+// WI-10 — b-roll source-shaping (gated by YT_BROLL_SHAPING). POSITIVE markers (title OR
+// channel): clips that are visually clean by construction (no burned-in captions). Sorted
+// to the front for contemporary beats.
+const YT_BROLL =
+  /\bb[-\s]?roll\b|\bcinematic\b|\b4k\b|\b8k\b|\baerial\b|\bdrone\b|\bhyperlapse\b|\btime[-\s]?lapse\b|\bno (commentary|music)\b|\bstock footage\b/i;
+// WI-10 — NEGATIVE markers (title OR channel): news/explainer/talking-head sources that
+// burn in chyrons/subtitles. DOWNRANKED to the tail (never excluded — they can still win
+// if nothing cleaner scores).
+const YT_NEWSY =
+  /\bnews\b|\bcnbc\b|\bbloomberg\b|\bwsj\b|wall street journal|\bcnn\b|how .* works?|\binterview\b|\bpodcast\b|\bearnings\b|\breview\b/i;
 
 /**
  * yt-dlp YouTube source — OPT-IN and OFF by default (copyright / ToS risk).
  * Only runs when YT_DLP_ENABLED = "1" AND "youtube" is in FOOTAGE_SOURCES.
- * By default (YT_DLP_CC_ONLY="1") only Creative-Commons clips are used — the
- * uploader allowed reuse. The operator is responsible for what they publish.
+ * License/CC filtering has been REMOVED: retrieval quality is the goal, license is no
+ * longer a gating factor (YT_DLP_CC_ONLY is retained for backward compat but unused).
+ * The operator is responsible for what they publish.
  */
-async function acquireYouTube(
+type YtCandidate = { id: string; duration?: number; title?: string; channel?: string };
+
+/**
+ * WI-8 — search + rank ONCE per beat (metadata only, no download). Was the front
+ * half of acquireYouTube; split out so youtubeScoredFallback's best-of-N loop no
+ * longer re-runs `ytsearch` per candidate (closes F1). `usedIds` is read for dedup
+ * but NOT mutated here (download claims the id). Returns the ranked candidate pool
+ * (archival sources front-loaded), or [] when nothing usable.
+ */
+async function searchYouTube(
   runId: string,
   query: string,
   beatDurSec: number,
+  usedIds: Set<string>,
+  archival = false
+): Promise<YtCandidate[]> {
+  const bin = await ensureYtDlp(runId);
+  if (!bin) return [];
+  const need = Math.ceil(beatDurSec) + 1;
+
+  // Search (metadata only, no download). Patch 2.6b — robust `ytsearchN:` form; the
+  // fragile CC results-page scrape is gone. No license pre-filter (CC gate removed).
+  // WI-2: archival augmentation softened — dropped "newsreel" (it over-constrained niche
+  // named subjects → [no-results]); "archival footage" still biases toward archival sources.
+  // WI-10: contemporary beats augment with a b-roll hint (gated by YT_BROLL_SHAPING) to pull
+  // caption-free cinematic footage instead of explainer/news clips. Both share the 2.6c
+  // BARE-query fallback when the augmented form returns nothing (over-constrain guard).
+  const brollShaping = getSetting("YT_BROLL_SHAPING") === "1";
+  const augmented = archival
+    ? `${query} archival footage`
+    : brollShaping
+      ? `${query} cinematic b roll`
+      : query;
+  const searchN = 15; // WI-10: deeper pool (was 12) — feeds the deep candidate sweep
+  const tries = augmented === query ? [query] : [augmented, query]; // 2.6c bare-query fallback
+  let candidates: YtCandidate[] = [];
+  for (const q of tries) {
+    if (q === augmented && augmented !== query) log(runId, "debug", `Beat: YouTube ${archival ? "archival" : "b-roll"}-augmented query "${q}"`, { stage: "visual" });
+    const search = spawnSync(
+      bin,
+      [`ytsearch${searchN}:${q}`, "--dump-json", "--flat-playlist", "--no-warnings", "--playlist-end", String(searchN)],
+      { encoding: "utf8", timeout: 60000, maxBuffer: 32 * 1024 * 1024 }
+    );
+    // Patch 2.6a — classify + expose the real failure mode (was: one truncated debug line).
+    const stderr = (search.stderr || "").trim();
+    const stdoutEmpty = !search.stdout || !search.stdout.trim();
+    if (search.status !== 0 || stdoutEmpty) {
+      const cause = /sign in to confirm|not a bot|429|too many requests|HTTP Error 4\d\d/i.test(stderr)
+        ? "bot/rate-limit"
+        : /unable to extract|unsupported url|nothing found|could not|parse error/i.test(stderr)
+          ? "extractor-failure"
+          : stdoutEmpty
+            ? "no-results"
+            : "unknown";
+      log(runId, "warn", `yt-dlp search [${cause}] q="${q}" status=${search.status} stdoutEmpty=${stdoutEmpty} stderr=${stderr.slice(0, 600)}`, { stage: "visual" });
+      continue; // try the bare-query fallback (if any), else exhaust → return []
+    }
+    candidates = search.stdout
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line) as { id?: string; duration?: number; title?: string; channel?: string };
+        } catch {
+          return null;
+        }
+      })
+      .filter((c): c is YtCandidate => !!c?.id && !usedIds.has(`youtube:${c.id}`))
+      .filter((c) => (c.duration == null ? true : c.duration >= need && c.duration <= 3600));
+    if (candidates.length > 0) break; // got a usable pool — stop; else fall through to bare query
+    log(runId, "debug", `Beat: YouTube search returned results but none usable after filters (q="${q}")`, { stage: "visual" });
+  }
+  if (candidates.length === 0) return [];
+
+  // Source-quality filter (Patch 1.8): drop obvious clickbait/compilation/music, then
+  // stable-sort by source tier. Missing title/channel → no-match (never excluded). Empty
+  // result → [] → existing Stock/AI fallback.
+  const isClickbait = (c: YtCandidate) =>
+    YT_CLICKBAIT_TITLE.test(c.title ?? "") || YT_LOWQUALITY_TITLE.test(c.title ?? "") || YT_MUSIC_CHANNEL.test(c.channel ?? "");
+  const isArchival = (c: YtCandidate) =>
+    YT_ARCHIVAL.test(c.title ?? "") || YT_ARCHIVAL.test(c.channel ?? "");
+  const cleaned = candidates.filter((c) => !isClickbait(c));
+
+  // WI-10 — tiered ranking (gated by YT_BROLL_SHAPING). Single-membership by precedence
+  // (else-if, no dupes), each tier stable in YouTube relevance order. b-roll/cinematic
+  // sources lead for contemporary; archival leads for archival beats; news/explainer
+  // sources sink to the tail (downranked, never excluded).
+  if (!brollShaping) {
+    // Legacy ranking (YT_BROLL_SHAPING=0): archival-to-front, nothing else reordered.
+    return [...cleaned.filter(isArchival), ...cleaned.filter((c) => !isArchival(c))];
+  }
+  const isBroll = (c: YtCandidate) => YT_BROLL.test(c.title ?? "") || YT_BROLL.test(c.channel ?? "");
+  const isNewsy = (c: YtCandidate) => YT_NEWSY.test(c.title ?? "") || YT_NEWSY.test(c.channel ?? "");
+  const broll: YtCandidate[] = [], arch: YtCandidate[] = [], newsy: YtCandidate[] = [], neutral: YtCandidate[] = [];
+  for (const c of cleaned) {
+    if (isBroll(c)) broll.push(c);
+    else if (isArchival(c)) arch.push(c);
+    else if (isNewsy(c)) newsy.push(c);
+    else neutral.push(c);
+  }
+  const lead = archival ? [...arch, ...broll] : [...broll, ...arch];
+  return [...lead, ...neutral, ...newsy];
+}
+
+/**
+ * WI-8 — download a beat-length segment for ONE ranked candidate. Was the back half
+ * of acquireYouTube. Claims the id in `usedIds`, picks the window (chapter-localized
+ * when YT_SEGMENT, else duration-adaptive blind offset), downloads. Returns the
+ * VisualResult on success, null if this candidate failed to download (caller advances
+ * to the next ranked candidate). yt-dlp must already be resolved (search ran first).
+ *
+ * WI-9 — `startOverride` (segment-retry): when set, download exactly that window,
+ * bypassing chapter-localize + the adaptive offset. The caller uses this to chase a
+ * text-free segment of the SAME video after a text-veto on a relevant clip.
+ */
+async function downloadYouTube(
+  runId: string,
+  c: YtCandidate,
+  query: string,
+  beatDurSec: number,
   outPath: string,
-  usedIds: Set<string>
+  usedIds: Set<string>,
+  startOverride?: number
 ): Promise<VisualResult | null> {
   const bin = await ensureYtDlp(runId);
   if (!bin) return null;
-  const ccOnly = getSetting("YT_DLP_CC_ONLY") !== "0";
   const need = Math.ceil(beatDurSec) + 1;
+  usedIds.add(`youtube:${c.id}`); // already present on a retry (Set dedup → harmless)
 
-  // 1. Search (metadata only, no download). Pull more when CC-only since most
-  // get filtered out. The `sp` token is YouTube's "Creative Commons" filter.
-  const searchTarget = ccOnly
-    ? `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=EgIwAQ%3D%3D`
-    : `ytsearch12:${query}`;
-  const search = spawnSync(
-    bin,
-    [searchTarget, "--dump-json", "--flat-playlist", "--no-warnings", "--playlist-end", "12"],
-    { encoding: "utf8", timeout: 60000, maxBuffer: 32 * 1024 * 1024 }
-  );
-  if (search.status !== 0 || !search.stdout) {
-    log(runId, "debug", `yt-dlp search failed: ${(search.stderr || "").slice(0, 140)}`, { stage: "visual" });
-    return null;
-  }
-  const candidates = search.stdout
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .map((line) => {
-      try {
-        return JSON.parse(line) as { id?: string; duration?: number };
-      } catch {
-        return null;
+  let start: number;
+  if (startOverride != null) {
+    // WI-9 segment-retry: caller supplies an explicit window (no chapter/adaptive logic).
+    start = startOverride;
+  } else {
+    // CC gate removed: no license filtering between search and download — the scorer decides.
+    // fetchVideoMeta (one --dump-json) is called ONLY when chapter localization is on (YT_SEGMENT).
+    const ytSegment = getSetting("YT_SEGMENT") === "1"; // Phase 1A: chapter localization
+    let chapters: { start: number; title: string }[] = [];
+    if (ytSegment) {
+      chapters = fetchVideoMeta(bin, c.id).chapters;
+    }
+    // Phase 1A — localize the download window via CHAPTERS; null (no chapters / no
+    // keyword match) → fall back to the existing duration-adaptive blind offset.
+    const localized = ytSegment ? localizeByChapters(query, chapters) : null;
+    if (localized != null) {
+      start = localized;
+      log(runId, "debug", `Beat: YouTube ${c.id} chapter-localized start=${start}s (from ${chapters.length} chapters)`, { stage: "visual" });
+    } else {
+      // Duration-adaptive segment offset: a fixed early start lands on the intro/
+      // title cards of long videos (the confirmed false-negative cause). Sample
+      // deeper into longer videos, clamped to never overrun the end.
+      if (!c.duration || c.duration < 60) {
+        start = c.duration && c.duration > 20 ? 8 : 0; // short/unknown → legacy early start
+      } else if (c.duration <= 600) {
+        start = Math.floor(c.duration * 0.35); // 1–10 min → ~35% in
+      } else {
+        start = Math.floor(c.duration * 0.5); // >10 min → ~50% in
       }
-    })
-    .filter((c): c is { id: string; duration?: number } => !!c?.id && !usedIds.has(`youtube:${c.id}`))
-    .filter((c) => (c.duration == null ? true : c.duration >= need && c.duration <= 3600));
-
-  // 2. Download a beat-length segment from a mid offset (skip intros).
-  let checked = 0;
-  for (const c of candidates) {
-    if (checked >= 3) break;
-    usedIds.add(`youtube:${c.id}`);
-    // Authoritative CC guard: verify the actual license before downloading.
-    if (ccOnly && !youtubeIsCC(bin, c.id)) {
-      log(runId, "debug", `Beat: YouTube ${c.id} not Creative-Commons — skipping`, { stage: "visual" });
-      continue;
     }
-    checked++;
-    const start = c.duration && c.duration > 20 ? 8 : 0;
-    const dl = spawnSync(
-      bin,
-      [
-        "--download-sections", `*${start}-${start + need}`,
-        "--force-keyframes-at-cuts",
-        "-f", "bv*[height<=1080]+ba/b[height<=1080]/b",
-        "--merge-output-format", "mp4",
-        "--no-warnings", "--no-playlist",
-        "-o", outPath,
-        `https://www.youtube.com/watch?v=${c.id}`,
-      ],
-      { encoding: "utf8", timeout: 180000, maxBuffer: 16 * 1024 * 1024 }
-    );
-    if (dl.status === 0 && fs.existsSync(outPath) && fs.statSync(outPath).size > 0) {
-      log(runId, "info", `Beat: YouTube clip via yt-dlp (${c.id}${ccOnly ? ", CC" : ""}, ${query})`, { stage: "visual" });
-      return {
-        path: outPath,
-        kind: "video",
-        provider: "youtube",
-        attribution: {
-          sourceUrl: `https://www.youtube.com/watch?v=${c.id}`,
-          license: ccOnly ? "YouTube Creative Commons (attribution required)" : "YouTube (user responsibility)",
-        },
-      };
+    // Phase 1A validation diagnostic (YT_DEBUG only; chapters present only when ytSegment
+    // fetched meta). One line per probed video to quantify chapter hit-rate, localization
+    // success, and keyword-match quality (per-chapter overlaps). No behavior effect.
+    if (ytSegment && getSetting("YT_DEBUG") === "1") {
+      const scored = scoreChapters(query, chapters);
+      const winner = scored.find((s) => s.overlap > 0);
+      log(
+        runId,
+        "debug",
+        `YT_CHAPTERS id=${c.id} nChapters=${chapters.length} | qTokens=[${chapterQueryTokens(query).join(" ")}] | ` +
+          `match=${winner ? `"${winner.title.slice(0, 60)}"@${winner.start}s` : "NONE"} overlap=${winner?.overlap ?? 0} | ` +
+          `start=${start}s (${localized != null ? "chapter" : "offset"}) | ` +
+          `chapters=[${scored.map((s) => `"${s.title.slice(0, 40)}"~${s.overlap}@${s.start}s`).join(" | ")}]`,
+        { stage: "visual" },
+      );
     }
+  }
+  if (c.duration) start = Math.max(0, Math.min(start, c.duration - need - 1));
+  const dl = spawnSync(
+    bin,
+    [
+      "--download-sections", `*${start}-${start + need}`,
+      "--force-keyframes-at-cuts",
+      "-f", "bv*[height<=1080]+ba/b[height<=1080]/b",
+      "--merge-output-format", "mp4",
+      "--no-warnings", "--no-playlist",
+      "-o", outPath,
+      `https://www.youtube.com/watch?v=${c.id}`,
+    ],
+    { encoding: "utf8", timeout: 180000, maxBuffer: 16 * 1024 * 1024 }
+  );
+  if (dl.status === 0 && fs.existsSync(outPath) && fs.statSync(outPath).size > 0) {
+    log(runId, "info", `Beat: YouTube clip via yt-dlp (${c.id}, ${query})`, { stage: "visual" });
+    return {
+      path: outPath,
+      kind: "video",
+      provider: "youtube",
+      attribution: {
+        sourceUrl: `https://www.youtube.com/watch?v=${c.id}`,
+        license: "YouTube (user responsibility)",
+      },
+      ytDebug: { id: c.id, title: c.title, durationSec: c.duration, segStart: start, segEnd: start + need },
+    };
   }
   return null;
 }
@@ -634,9 +835,12 @@ async function fetchThumb(url: string): Promise<{ mime: string; data: string } |
 // nor which candidates pass the threshold.
 const VIDEO_BONUS = 4;
 // Gemini-success acceptance bars (kind-specific): stock VIDEO is usable at a lower
-// score than a still, so accept video >= 75 while keeping images strict at 85.
+// score than a still. Patch 2.0a: images accept >= 80 (was 85) to rescue the
+// rubric's own "75-84 = strong supporting B-roll" band — the conservative upper
+// half (80-84) — while still rejecting 75-79 borderline matches and keeping the
+// image bar above AI's (AI_MATCH_THRESHOLD=75), so real footage stays the quality bar.
 const VIDEO_MATCH_THRESHOLD = 75;
-const IMAGE_MATCH_THRESHOLD = 85;
+const IMAGE_MATCH_THRESHOLD = 80;
 const PROVIDER_WEIGHT: Record<string, number> = {
   pexels: 4,
   pixabay: 2,
@@ -849,12 +1053,26 @@ async function scoreAndPick(
         `4. Penalize: static portraits, single-subject snapshots, retro/dated stills, amateur quality, cluttered framing, low resolution.\n` +
         `DOMAIN RULE: footage from a DIFFERENT real-world domain than the video topic is WRONG — score it 39 or below. ` +
         `Example: for a laundry-detergent video, a bowl of food / whipped cream / baking ingredients, a random street, a person's face, or an unrelated product is OFF-TOPIC even if the colours or shapes match the wanted visual. ` +
-        `BUT do NOT penalize footage merely for lacking the EXACT brand, SKU, on-pack label, or historical era — stock libraries rarely have those, and generic SAME-CATEGORY footage is valid supporting B-roll. ` +
+        `AUTHENTICITY RULE: this is a DOCUMENTARY — footage must look like a real photograph or real video, not a fabrication. ` +
+        `Score 39 or below if the candidate shows ANY of: (a) gibberish, garbled, misspelled, or nonsensical text/letters/numbers; ` +
+        `(b) fake, invented, or implausible brand names, labels, or logos; ` +
+        `(c) an OBVIOUS CGI / 3D-render / digital-illustration / animated depiction of a REAL-WORLD subject (e.g. a rendered "chip", a rendered building, a rendered person) when real footage is expected; ` +
+        `(d) other clearly synthetic artifacts (impossible geometry, plastic/over-smooth surfaces, melted or warped detail). ` +
+        `A polished or cinematic look does NOT excuse fabrication — authenticity OVERRIDES criterion 3. ` +
+        `Do NOT apply this rule to abstract motion-graphics that are clearly meant to be graphics, nor to real footage that merely contains coherent, correctly-spelled real-world text, signage, or logos. ` +
+        `NON-B-ROLL RULE (Patch 2.3b): score 39 or below when the candidate's PRIMARY content is a TALKING-HEAD / ` +
+        `PRESENTATION format rather than depictive B-roll — a person addressing the camera in an interview, podcast, ` +
+        `webcam/selfie shot, news-desk anchor, creator commentary, conference keynote or lecture-to-camera, or a ` +
+        `slide/presentation deck (commentary ABOUT the subject, not footage OF it). ` +
+        `CARVE-OUT: do NOT penalize when the person/event shown IS the wanted subject itself (a historical/newsworthy ` +
+        `figure giving the actual depicted address, or genuine archival broadcast of the real event). ` +
+        `BUT do NOT penalize footage merely for lacking the EXACT brand, SKU, on-pack label, or historical era — stock libraries rarely have those, and generic SAME-CATEGORY footage is valid supporting B-roll ` +
+        `(this leniency NEVER excuses fabricated/gibberish text or fake labels, which are penalized by the AUTHENTICITY RULE above). ` +
         `SCORING BANDS: 100 = exactly the wanted subject, perfect. ` +
         `85-95 = exact domain AND highly usable (clearly on-topic, well shot). ` +
         `75-84 = same product/subject CATEGORY — strong supporting B-roll (e.g. a generic washing-soda or detergent box / cleaning aisle when the wanted visual names a specific brand). ` +
         `40-74 = only loosely related to the topic. ` +
-        `0-39 = wrong domain, misleading, or low quality. ` +
+        `0-39 = wrong domain, misleading, low quality, OR fake/CGI/gibberish-text (see AUTHENTICITY RULE). ` +
         `Judge what you actually SEE, not the title. Return STRICTLY JSON: [{"i":<int>,"score":<int>}]. No markdown.`,
     },
   ];
@@ -958,12 +1176,166 @@ function ffmpegBinPath(): string {
 }
 
 /** Grab a representative frame (~1s in) from a clip for vision scoring. */
-function extractFrame(clipPath: string, outJpg: string): boolean {
-  const r = spawnSync(ffmpegBinPath(), ["-ss", "1", "-i", clipPath, "-frames:v", "1", "-q:v", "3", "-y", outJpg], {
+function extractFrame(clipPath: string, outJpg: string, atSec = 1): boolean {
+  const r = spawnSync(ffmpegBinPath(), ["-ss", String(Math.max(0, atSec)), "-i", clipPath, "-frames:v", "1", "-q:v", "3", "-y", outJpg], {
     stdio: "ignore",
     timeout: 30000,
   });
   return r.status === 0 && fs.existsSync(outJpg) && fs.statSync(outJpg).size > 0;
+}
+
+/** ffprobe alongside the configured ffmpeg (sibling binary). */
+function ffprobeBinPath(): string {
+  const f = ffmpegBinPath();
+  return f === "ffmpeg" ? "ffprobe" : f.replace(/ffmpeg(\.exe)?$/i, "ffprobe$1");
+}
+
+/**
+ * WI-11 — crop out a caption STRIP (region "lower" or "upper") and zoom-to-fill back to
+ * the clip's ORIGINAL WxH (aspect preserved). Removes `fraction` of frame height, scales the
+ * kept band uniformly so its height fills the frame, then centre-crops width. Exact integer
+ * pixels (one ffprobe) so no odd-dimension surprises. Returns false on any failure (caller
+ * then keeps the un-cropped path / gives up).
+ */
+function cropClip(src: string, dst: string, region: "lower" | "upper", fraction: number): boolean {
+  const probe = spawnSync(ffprobeBinPath(), ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", src], { encoding: "utf8", timeout: 15000 });
+  const m = (probe.stdout || "").trim().match(/(\d+)x(\d+)/);
+  if (probe.status !== 0 || !m) return false;
+  const W = Number(m[1]), H = Number(m[2]);
+  const F = Math.max(0.1, Math.min(0.4, fraction));
+  const cropH = Math.round((H * (1 - F)) / 2) * 2; // kept band height (even)
+  if (cropH < 16 || cropH >= H) return false;
+  const y = region === "upper" ? H - cropH : 0; // keep bottom (text up top) vs keep top (text below)
+  const scaleW = Math.round((W * (H / cropH)) / 2) * 2; // uniform zoom: band height → full H
+  const x = Math.max(0, Math.round((scaleW - W) / 4) * 2); // centre horizontally (even offset)
+  const vf = `crop=${W}:${cropH}:0:${y},scale=${scaleW}:${H},crop=${W}:${H}:${x}:0`;
+  const r = spawnSync(ffmpegBinPath(), ["-i", src, "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-y", dst], { stdio: "ignore", timeout: 120000 });
+  return r.status === 0 && fs.existsSync(dst) && fs.statSync(dst).size > 0;
+}
+
+/**
+ * WI-11 — locate the dominant burned-in TEXT in ONE frame so crop-recovery knows whether a
+ * caption strip can be removed. Separate lightweight vision call (does NOT touch scoreLocalImage).
+ * Fail-open to "none" (→ caller skips crop). Tiny peripheral logos/timestamps are ignored.
+ */
+async function detectTextRegion(runId: string, framePath: string): Promise<"lower" | "upper" | "center" | "full" | "scattered" | "none"> {
+  const apiKey = getSetting("GOOGLE_API_KEY");
+  if (!apiKey) return "none";
+  let data: string;
+  try {
+    const buf = fs.readFileSync(framePath);
+    if (buf.byteLength === 0 || buf.byteLength > 6 * 1024 * 1024) return "none";
+    data = buf.toString("base64");
+  } catch {
+    return "none";
+  }
+  const mime = framePath.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+  const instr =
+    `Locate the dominant burned-in on-screen TEXT (subtitles, closed-captions, lower-third name banners, ` +
+    `titles, headlines, kinetic typography, quote/lyric overlays, large watermarks) in ONE video frame. ` +
+    `IGNORE tiny peripheral channel logos/bugs and small timestamps. Report WHERE the prominent readable text sits: ` +
+    `"lower" = ONLY in the bottom ~third; "upper" = ONLY in the top ~third; "center" = across the middle / over the subject; ` +
+    `"full" = covers most of the frame (text card/slide); "scattered" = prominent text in BOTH top and bottom (or several areas); ` +
+    `"none" = no prominent text. Choose the SINGLE best region. Return STRICTLY JSON {"region":"lower|upper|center|full|scattered|none"}. No markdown.`;
+  try {
+    const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL") || "gemini-2.5-flash";
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: instr }, { inline_data: { mime_type: mime, data } }] }],
+        generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 100, thinkingConfig: { thinkingBudget: 0 } },
+      }),
+    });
+    if (!r.ok) throw new Error(`Gemini ${r.status}`);
+    const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+    const reg = (JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? text) as { region?: string }).region?.trim().toLowerCase() ?? "none";
+    return (["lower", "upper", "center", "full", "scattered"] as const).find((x) => x === reg) ?? "none";
+  } catch {
+    return "none";
+  }
+}
+
+/**
+ * WI-11 — last-resort recovery for a RELEVANT clip lost only to a caption strip (after segment-
+ * retry failed to find a clean full-frame window). Detects the text region; if it's a removable
+ * "lower"/"upper" strip, crops it out (zoom-to-fill) and RE-SCORES the cropped clip with the same
+ * footage pass. On a clean+relevant result the cropped file REPLACES `tmpClip` and its clipScore is
+ * returned (caller routes it through best-of-N); otherwise returns null (no change, give up).
+ */
+async function tryCropRecovery(
+  runId: string,
+  beat: Beat,
+  query: string,
+  beatDurSec: number,
+  tmpClip: string,
+  videoContext: string | undefined,
+  textFractions: number[]
+): Promise<number | null> {
+  const fraction = Math.max(0.1, Math.min(0.4, Number(getSetting("YT_CROP_FRACTION") || "0.22")));
+  const clipBar = Math.max(0, Math.min(100, Number(getSetting("YT_CLIP_THRESHOLD") || "64")));
+  const deadFrame = Math.max(0, Math.min(100, Number(getSetting("YT_DEAD_FRAME") || "25")));
+  const deadPenalty = Math.max(0, Number(getSetting("YT_DEAD_PENALTY") || "8"));
+
+  // WI-11a 1. STRICT multi-frame region consensus. Probe the frames that actually carried text
+  // (fall back to spread thirds), then crop ONLY when every non-"none" region agrees on ONE strip
+  // (lower XOR upper) with NO center/full/scattered present. A single misread (or text that moves)
+  // → skip, instead of cropping the wrong band and zoom-amplifying the remaining text.
+  const probeFracs = (textFractions.length ? textFractions : [0.3, 0.5, 0.7]).slice(0, 3);
+  const regions: string[] = [];
+  for (let i = 0; i < probeFracs.length; i++) {
+    const probeFrame = `${tmpClip}.region${i}.jpg`;
+    if (extractFrame(tmpClip, probeFrame, beatDurSec * probeFracs[i])) {
+      regions.push(await detectTextRegion(runId, probeFrame));
+      try { fs.unlinkSync(probeFrame); } catch {}
+    }
+  }
+  const nonNone = regions.filter((r) => r !== "none");
+  const lower = nonNone.filter((r) => r === "lower").length;
+  const upper = nonNone.filter((r) => r === "upper").length;
+  const blocked = nonNone.some((r) => r === "center" || r === "full" || r === "scattered");
+  const region: "lower" | "upper" | null = !blocked && lower > 0 && upper === 0 ? "lower" : !blocked && upper > 0 && lower === 0 ? "upper" : null;
+  if (!region) {
+    log(runId, "info", `Beat ${beat.index}: crop-recovery skipped (region consensus [${regions.join(",") || "none"}] — not a single removable strip)`, { stage: "visual" });
+    return null;
+  }
+
+  // 2. Crop the strip + zoom-to-fill.
+  const cropped = `${tmpClip}.crop.mp4`;
+  if (!cropClip(tmpClip, cropped, region, fraction)) {
+    try { fs.unlinkSync(cropped); } catch {}
+    log(runId, "debug", `Beat ${beat.index}: crop-recovery ffmpeg crop failed (region=${region})`, { stage: "visual" });
+    return null;
+  }
+
+  // 3. Re-score the cropped clip (same WI-4 footage verdict; text must now be gone).
+  const fractions = [0.1, 0.3, 0.5, 0.7, 0.9];
+  const perFrame: number[] = [];
+  for (let i = 0; i < fractions.length; i++) {
+    const frame = `${cropped}.${i}.jpg`;
+    if (extractFrame(cropped, frame, beatDurSec * fractions[i])) {
+      perFrame.push(await scoreLocalImage(runId, beat.index, query, beat.text, videoContext, frame, "footage", beat.footageKind));
+      try { fs.unlinkSync(frame); } catch {}
+    }
+  }
+  const textVeto = perFrame.some((s) => s < 0);
+  const scored = perFrame.filter((s) => s >= 0);
+  const deadCount = scored.filter((s) => s < deadFrame).length;
+  const deadVeto = scored.length > 0 && deadCount * 2 >= scored.length;
+  const mean = scored.length ? scored.reduce((a, b) => a + b, 0) / scored.length : 0;
+  const clipScore = perFrame.length === 0 ? 100 : Math.max(0, mean - deadPenalty * deadCount);
+  const acceptable = perFrame.length === 0 || (!textVeto && !deadVeto && clipScore >= clipBar);
+  const frameDisplay = perFrame.map((s) => (s === -2 ? "HEAD" : s < 0 ? "TEXT" : s)).join(", ") || "none";
+  log(runId, "info", `Beat ${beat.index}: crop-recovery region=${region} → re-score [${frameDisplay}] clipScore ${Math.round(clipScore)} (acceptable=${acceptable})`, { stage: "visual" });
+
+  if (!acceptable) {
+    try { fs.unlinkSync(cropped); } catch {}
+    return null;
+  }
+  // 4. Cropped clip wins — it replaces tmpClip so the caller's best-of-N handling is unchanged.
+  try { fs.renameSync(cropped, tmpClip); } catch { try { fs.copyFileSync(cropped, tmpClip); fs.unlinkSync(cropped); } catch {} }
+  return clipScore;
 }
 
 /**
@@ -988,6 +1360,22 @@ function movingFrameCount(clipPath: string): number | null {
 }
 
 /**
+ * WI-9 — next non-overlapping window start (seconds) for a segment-retry across the
+ * SAME video, or null when no fresh window remains. Spreads probes over the duration
+ * and skips any start within `need` of an already-tried window. Videos too short to
+ * host a distinct window (< 2× need) return null (nothing to gain from a retry).
+ */
+function nextSegmentStart(dur: number, need: number, tried: number[]): number | null {
+  if (!dur || dur < need * 2) return null;
+  const fracs = [0.5, 0.2, 0.7, 0.35, 0.85, 0.1];
+  for (const f of fracs) {
+    const s = Math.max(0, Math.min(Math.floor(dur * f), dur - need - 1));
+    if (tried.every((t) => Math.abs(t - s) > need)) return s;
+  }
+  return null;
+}
+
+/**
  * Opt-in YouTube clip fallback (yt-dlp). Downloads a beat-length segment, scores
  * one of its frames with the same vision pass (relevance to the scene + overall
  * topic, and rejecting on-screen text per the fair-use "no text" rule), and uses
@@ -1002,39 +1390,225 @@ async function youtubeScoredFallback(
   beatDurSec: number,
   outPath: string,
   usedIds: Set<string>,
-  videoContext: string | undefined,
-  threshold: number
+  videoContext: string | undefined
 ): Promise<VisualResult | null> {
   if (getSetting("YT_DLP_ENABLED") !== "1" || !configuredProviders().includes("youtube")) return null;
+  // WI-4 — clip acceptance by CONSISTENCY (mean minus a per-dead-frame penalty), not by peaks,
+  // and best-of-N across candidates instead of greedily taking the first passer. Fixes C1 (even
+  // clips wrongly rejected / spiky clips wrongly accepted) and C4 (first-wins). YT_MATCH_THRESHOLD
+  // (per-frame) is deprecated; YT_CLIP_THRESHOLD is the new clip-level bar. Kept: T1/T2 text-veto
+  // (-1 sentinel) and fail-open when no frame extracts.
+  const clipBar = Math.max(0, Math.min(100, Number(getSetting("YT_CLIP_THRESHOLD") || "64")));
+  const deadFrame = Math.max(0, Math.min(100, Number(getSetting("YT_DEAD_FRAME") || "25")));
+  const deadPenalty = Math.max(0, Number(getSetting("YT_DEAD_PENALTY") || "8"));
+  const excellentBar = Math.max(0, Math.min(100, Number(getSetting("YT_EXCELLENT") || "85")));
   const tmpClip = path.join(os.tmpdir(), `yt_${runId.slice(0, 8)}_${beat.index}.mp4`);
-  let res: VisualResult | null = null;
-  try {
-    res = await acquireYouTube(runId, query, beatDurSec, tmpClip, usedIds);
-  } catch (e) {
-    log(runId, "debug", `Beat ${beat.index}: youtube fetch failed (${(e as Error).message.slice(0, 100)})`, { stage: "visual" });
-    return null;
-  }
-  if (!res) return null;
+  const heldBest = `${tmpClip}.best.mp4`; // best-of-N: held on disk while later candidates score
+  const maxCandidates = Math.max(1, Math.min(12, Number(getSetting("YT_CANDIDATES") || "6"))); // WI-10: ceiling 12 (was 5) for the deep sweep
+  const ytDebug = getSetting("YT_DEBUG") === "1";
 
-  const frame = `${tmpClip}.jpg`;
-  let score = 100;
-  if (extractFrame(tmpClip, frame)) {
-    score = await scoreLocalImage(runId, beat.index, query, beat.text, videoContext, frame);
-    try { fs.unlinkSync(frame); } catch {}
-  }
-  if (score < threshold) {
-    log(runId, "info", `Beat ${beat.index}: YouTube clip scored ${score}% (<${threshold}) — skipping, generating with AI`, { stage: "visual" });
-    try { fs.unlinkSync(tmpClip); } catch {}
+  const finalize = (attribution: VisualResult["attribution"], clipScore: number, attempt: number): VisualResult => {
+    try { fs.renameSync(heldBest, outPath); } catch { fs.copyFileSync(heldBest, outPath); try { fs.unlinkSync(heldBest); } catch {} }
+    log(runId, "info", `Beat ${beat.index}: real video via YouTube — clipScore ${Math.round(clipScore)} (best-of-N, candidate ${attempt}/${maxCandidates})`, { stage: "visual" });
+    return { path: outPath, kind: "video", provider: "youtube", attribution };
+  };
+
+  // WI-8 — search + rank ONCE per beat; the best-of-N loop downloads candidates from this
+  // ranking instead of re-running ytsearch each attempt (closes F1). usedIds-dedup still
+  // yields a unique set, but now from ONE stable ranking (no per-search reshuffle).
+  const ranked = await searchYouTube(runId, query, beatDurSec, usedIds, beat.footageKind === "archival");
+  if (ranked.length === 0) {
+    log(runId, "debug", `Beat ${beat.index}: YouTube search returned no usable candidates — falling back to stock/AI`, { stage: "visual" });
     return null;
   }
-  try {
-    fs.renameSync(tmpClip, outPath);
-  } catch {
-    fs.copyFileSync(tmpClip, outPath);
-    try { fs.unlinkSync(tmpClip); } catch {}
+
+  // best-of-N accumulator — highest-clipScore acceptable candidate held on disk so far.
+  let best: { clipScore: number; attribution: VisualResult["attribution"]; attempt: number } | null = null;
+
+  // WI-9 — on a text-veto of a RELEVANT clip, retry up to this many OTHER windows of the
+  // SAME video to find a text-free segment (0 = off). Per-video budget, separate from
+  // maxCandidates (which counts distinct videos).
+  const segRetries = Math.max(0, Math.min(5, Number(getSetting("YT_SEGMENT_RETRIES") || "1")));
+  const cropRecovery = getSetting("YT_CROP_RECOVERY") === "1"; // WI-11
+  const need = Math.ceil(beatDurSec) + 1;
+
+  // Walk the ranking; SCORE up to maxCandidates downloaded clips. A candidate that fails
+  // to download just advances to the next ranked one (no scoring slot consumed).
+  let scoredCount = 0;
+  for (const candidate of ranked) {
+    if (scoredCount >= maxCandidates) break;
+    // WI-12 — dedup race: the ranked list is frozen at search time (WI-8), so a concurrently
+    // running beat may have claimed this id AFTER our search. Re-check + claim NOW, synchronously
+    // (no await between has() and add() → atomic) so two beats can't pick the same video/segment.
+    const ytKey = `youtube:${candidate.id}`;
+    if (usedIds.has(ytKey)) continue; // taken by another beat since our search → skip
+    usedIds.add(ytKey);
+    let res: VisualResult | null = null;
+    try {
+      res = await downloadYouTube(runId, candidate, query, beatDurSec, tmpClip, usedIds);
+    } catch (e) {
+      log(runId, "debug", `Beat ${beat.index}: youtube fetch failed (${(e as Error).message.slice(0, 100)})`, { stage: "visual" });
+      break; // systemic yt-dlp failure → stop; use the best held so far (if any)
+    }
+    if (!res) continue; // this candidate failed to download → next ranked candidate
+    scoredCount++;
+    const attempt = scoredCount;
+    const candAttribution = res.attribution; // stable for this video across all its windows (WI-11a)
+    // WI-11a — best (highest non-text mean) RELEVANT-but-texty window held for crop-recovery, so a
+    // later worse segment-retry window can't shadow the ideal crop target. Cropped AFTER the window
+    // loop, on this held copy — never the last window.
+    let cropCand: { path: string; mean: number; textFractions: number[] } | null = null;
+
+    // WI-9 — inner loop over WINDOWS of this same video (window 0 = the default offset;
+    // windows 1..segRetries = text-free-segment retries). The acceptance math (WI-4) is
+    // identical per window; only the download offset changes.
+    const triedStarts: number[] = [];
+    let win = 0;
+    while (true) {
+      if (res.ytDebug?.segStart != null) triedStarts.push(res.ytDebug.segStart);
+      const winLabel = win === 0 ? `${attempt}/${maxCandidates}` : `${attempt}/${maxCandidates} w${win}`;
+
+      // DIAGNOSTICS (YT_DEBUG=1) — instrumentation only; frames COPIED to a per-candidate folder.
+      let debugDir = "";
+      if (ytDebug) {
+        debugDir = path.join(DATA_DIR, "debug_frames", `run_${runId.slice(0, 8)}`, `beat_${beat.index}`, win === 0 ? `cand_${attempt}` : `cand_${attempt}_w${win}`);
+        try { fs.mkdirSync(debugDir, { recursive: true }); } catch {}
+      }
+
+      // Sample 5 frames (10/30/50/70/90%). scoreLocalImage returns -1 for a frame with PROMINENT
+      // burned-in text (T1/T2) — such a frame both vetoes the clip and is excluded from the math.
+      const fractions = [0.1, 0.3, 0.5, 0.7, 0.9];
+      const perFrame: number[] = [];
+      const frameTimes: number[] = [];
+      for (let i = 0; i < fractions.length; i++) {
+        const atSec = beatDurSec * fractions[i];
+        frameTimes.push(Number(atSec.toFixed(2)));
+        const frame = `${tmpClip}.${i}.jpg`;
+        if (extractFrame(tmpClip, frame, atSec)) {
+          const s = await scoreLocalImage(runId, beat.index, query, beat.text, videoContext, frame, "footage", beat.footageKind);
+          perFrame.push(s);
+          if (ytDebug) { try { fs.copyFileSync(frame, path.join(debugDir, `frame_${i + 1}.jpg`)); } catch {} }
+          try { fs.unlinkSync(frame); } catch {}
+        }
+      }
+
+      // WI-4 verdict: clipScore = mean(non-text frames) − penalty·deadCount. Veto on prominent
+      // text OR half-the-frames-dead (black/wrong/absent < deadFrame). Fail-open when no frame.
+      const textVeto = perFrame.some((s) => s < 0);
+      const scored = perFrame.filter((s) => s >= 0);
+      const deadCount = scored.filter((s) => s < deadFrame).length;
+      const deadVeto = scored.length > 0 && deadCount * 2 >= scored.length;
+      const mean = scored.length ? scored.reduce((a, b) => a + b, 0) / scored.length : 0;
+      const clipScore = perFrame.length === 0 ? 100 : Math.max(0, mean - deadPenalty * deadCount);
+      const acceptable = perFrame.length === 0 || (!textVeto && !deadVeto && clipScore >= clipBar);
+      const reason = textVeto ? "text" : deadVeto ? "dead" : !acceptable ? "below-bar" : "ok";
+      const frameDisplay = perFrame.map((s) => (s === -2 ? "HEAD" : s < 0 ? "TEXT" : s)).join(", ") || "none";
+
+      log(runId, "debug", `Beat ${beat.index}: YouTube candidate ${winLabel} frames [${frameDisplay}] → clipScore ${Math.round(clipScore)} (dead ${deadCount}/${scored.length}; acceptable=${acceptable}; reason=${reason})`, { stage: "visual" });
+      if (ytDebug) {
+        const d = res.ytDebug;
+        log(
+          runId,
+          "debug",
+          `YT_DEBUG beat=${beat.index} cand=${winLabel} | text="${(beat.text || "").slice(0, 80)}" | query="${query}" | ` +
+            `videoTitle="${(d?.title ?? "?").slice(0, 80)}" | videoId=${d?.id ?? "?"} | ` +
+            `videoDurationSec=${d?.durationSec ?? "?"} | segment=${d?.segStart ?? "?"}-${d?.segEnd ?? "?"}s | ` +
+            `beatDurSec=${beatDurSec.toFixed(2)} | frameTimestamps=[${frameTimes.join(", ")}] | ` +
+            `frameScores=[${frameDisplay}] | clipScore=${Math.round(clipScore)} | dead=${deadCount}/${scored.length} | ` +
+            `textVeto=${textVeto} | clipBar=${clipBar} | reason=${reason} | ` +
+            `result=${acceptable ? "ACCEPTABLE" : "REJECTED"} | frames=${debugDir}`,
+          { stage: "visual" },
+        );
+      }
+
+      if (acceptable) {
+        // WI-11a — a clean full-frame window won; drop any held crop candidate (full frame > zoom).
+        if (cropCand) { try { fs.unlinkSync(cropCand.path); } catch {} cropCand = null; }
+        // Early-exit: an excellent clip wins now — no need to download/score the rest.
+        if (clipScore >= excellentBar) {
+          try { fs.renameSync(tmpClip, heldBest); } catch { fs.copyFileSync(tmpClip, heldBest); try { fs.unlinkSync(tmpClip); } catch {} }
+          return finalize(res.attribution, clipScore, attempt);
+        }
+        // best-of-N: keep this clip iff it beats the held best (rename overwrites the prior held).
+        if (!best || clipScore > best.clipScore) {
+          try { fs.renameSync(tmpClip, heldBest); } catch { fs.copyFileSync(tmpClip, heldBest); try { fs.unlinkSync(tmpClip); } catch {} }
+          best = { clipScore, attribution: res.attribution, attempt };
+          log(runId, "debug", `Beat ${beat.index}: best-of-N — candidate ${winLabel} held (clipScore ${Math.round(clipScore)})`, { stage: "visual" });
+        } else {
+          try { fs.unlinkSync(tmpClip); } catch {}
+        }
+        break; // done with this video
+      }
+
+      // WI-9 — text-veto on a RELEVANT clip (non-text frames clear the bar): the video is
+      // on-topic, just this window has captions → try ANOTHER window of the SAME video.
+      const relevant = !deadVeto && scored.length >= 2 && mean >= clipBar;
+
+      // WI-11a — hold the BEST relevant-texty window as the crop target (copy it before a retry
+      // overwrites tmpClip). textFractions = which sampled frames carried text (probe hints for the
+      // strict region consensus). Crop itself runs AFTER this window loop, on this held copy.
+      if (reason === "text" && relevant && cropRecovery && (!cropCand || mean > cropCand.mean)) {
+        const cp = `${tmpClip}.cropcand.mp4`;
+        try {
+          fs.copyFileSync(tmpClip, cp);
+          if (cropCand && cropCand.path !== cp) { try { fs.unlinkSync(cropCand.path); } catch {} }
+          cropCand = { path: cp, mean, textFractions: fractions.filter((_, i) => perFrame[i] < 0) };
+        } catch {}
+      }
+
+      if (reason === "text" && relevant && win < segRetries && res.ytDebug?.durationSec) {
+        const nextStart = nextSegmentStart(res.ytDebug.durationSec, need, triedStarts);
+        if (nextStart != null) {
+          win++;
+          log(runId, "info", `Beat ${beat.index}: YouTube candidate ${attempt}/${maxCandidates} text-veto on relevant clip — segment-retry window ${win}/${segRetries} @ ${nextStart}s`, { stage: "visual" });
+          try { fs.unlinkSync(tmpClip); } catch {}
+          try {
+            res = await downloadYouTube(runId, candidate, query, beatDurSec, tmpClip, usedIds, nextStart);
+          } catch (e) {
+            log(runId, "debug", `Beat ${beat.index}: youtube segment-retry fetch failed (${(e as Error).message.slice(0, 100)})`, { stage: "visual" });
+            res = null;
+          }
+          if (!res) break; // retry download failed → give up this video (crop still runs on cropCand)
+          continue; // re-score the new window
+        }
+      }
+
+      // Give up this video's WINDOWS (not acceptable, no clean retry). Crop-recovery (if any held
+      // candidate) runs after this loop.
+      log(runId, "info", `Beat ${beat.index}: YouTube candidate ${winLabel} rejected (${reason})`, { stage: "visual" });
+      try { fs.unlinkSync(tmpClip); } catch {}
+      break;
+    }
+
+    // WI-11 / WI-11a — crop-recovery LAST resort: the candidate is relevant but every window lost
+    // to a caption strip → crop the BEST held window (strict multi-frame region consensus inside),
+    // re-score, keep if clean. Full-frame windows are always preferred (tried first); this only zooms
+    // when nothing else worked. The re-score gate rejects any crop that didn't actually clean up.
+    if (cropCand && cropRecovery) {
+      const cropScore = await tryCropRecovery(runId, beat, query, beatDurSec, cropCand.path, videoContext, cropCand.textFractions);
+      if (cropScore != null) {
+        // tryCropRecovery left the cropped clip at cropCand.path → route through best-of-N.
+        if (cropScore >= excellentBar) {
+          try { fs.renameSync(cropCand.path, heldBest); } catch { fs.copyFileSync(cropCand.path, heldBest); try { fs.unlinkSync(cropCand.path); } catch {} }
+          return finalize(candAttribution, cropScore, attempt);
+        }
+        if (!best || cropScore > best.clipScore) {
+          try { fs.renameSync(cropCand.path, heldBest); } catch { fs.copyFileSync(cropCand.path, heldBest); try { fs.unlinkSync(cropCand.path); } catch {} }
+          best = { clipScore: cropScore, attribution: candAttribution, attempt };
+          log(runId, "debug", `Beat ${beat.index}: best-of-N — candidate ${attempt} held via crop-recovery (clipScore ${Math.round(cropScore)})`, { stage: "visual" });
+        } else {
+          try { fs.unlinkSync(cropCand.path); } catch {}
+        }
+      } else {
+        try { fs.unlinkSync(cropCand.path); } catch {} // crop failed/rejected → drop the held copy
+      }
+    }
   }
-  log(runId, "info", `Beat ${beat.index}: real video via YouTube — match ${score}%`, { stage: "visual" });
-  return { path: outPath, kind: "video", provider: "youtube", attribution: res.attribution };
+
+  if (best) return finalize(best.attribution, best.clipScore, best.attempt);
+  try { fs.unlinkSync(heldBest); } catch {}
+  log(runId, "debug", `Beat ${beat.index}: YouTube exhausted up to ${maxCandidates} candidate(s) — falling back to stock/AI`, { stage: "visual" });
+  return null;
 }
 
 /**
@@ -1052,7 +1626,8 @@ async function acquireReal(
   outPath: string,
   usedIds: Set<string>,
   resolution?: string,
-  videoContext?: string
+  videoContext?: string,
+  youtubeFirst = false
 ): Promise<VisualResult | null> {
   const rawText = beat.visualQuery || beat.text;
   const query = visualPromptToQuery(rawText);
@@ -1069,9 +1644,34 @@ async function acquireReal(
   let bestSeen: { score: number; provider: string } | null = null;
   let lastSearchQuery = query;
 
+  // YouTube-first (entity beats, YT_ROUTING=1): try real MOVING footage before
+  // stock — YouTube's specificity beats stock for named places/people/events.
+  // A miss falls through to the stock loop (no beat lost); reused as-is.
+  if (youtubeFirst) {
+    log(runId, "debug", `Beat ${beat.index}: entity → YouTube-first`, { stage: "visual" });
+    const ytFirst = await youtubeScoredFallback(runId, beat, query, beatDurSec, outPath, usedIds, videoContext);
+    if (ytFirst) return ytFirst;
+  }
+
+  // Patch 2.2 — retry-degeneracy guards. broadenQuery() is a no-op for short/
+  // entity-only queries (e.g. "AI chips"), so retries re-fetch the SAME deterministic
+  // provider pool and re-run the heavy vision scorer to the same failing verdict.
+  // triedQueries skips an identical broadened query before any fetch; scoredPools
+  // skips scoreAndPick when a later (different) query yields a provably-identical pool.
+  const triedQueries = new Set<string>();
+  const scoredPools = new Set<string>();
+
   for (let attempt = 0; attempt < 3; attempt++) {
     const searchQuery = broadenQuery(query, attempt);
     lastSearchQuery = searchQuery;
+    // Skip a retry whose broadened query is byte-identical to one already tried —
+    // it would re-fetch + re-score the same pool. continue (not break): a later
+    // attempt may broaden to a genuinely different query.
+    if (triedQueries.has(searchQuery)) {
+      log(runId, "debug", `Beat ${beat.index}: retry ${attempt}/2 skipped — broadened query identical to a prior attempt ("${searchQuery}")`, { stage: "visual" });
+      continue;
+    }
+    triedQueries.add(searchQuery);
     if (attempt > 0) {
       log(runId, "info", `Beat ${beat.index}: best real match below ${threshold}% — retry ${attempt}/2 (broader: "${searchQuery}")`, { stage: "visual" });
     }
@@ -1101,6 +1701,17 @@ async function acquireReal(
         log(runId, "debug", `Beat ${beat.index}: bypass candidate failed to download (${(e as Error).message.slice(0, 80)}) — scoring the rest`, { stage: "visual" });
       }
     }
+
+    // Skip the heavy vision call when this pool's exact candidate set was already
+    // scored on a prior attempt (different broadened query, identical provider
+    // results) — the verdict is provably the same. Placed AFTER poolIsWeak/bypass
+    // so neither early-exit is affected; continue lets a later distinct pool score.
+    const sig = pool.map((h) => h.dedupeId).sort().join("|");
+    if (scoredPools.has(sig)) {
+      log(runId, "debug", `Beat ${beat.index}: retry ${attempt}/2 skipped — candidate pool identical to a prior scored pool`, { stage: "visual" });
+      continue;
+    }
+    scoredPools.add(sig);
 
     const scored = await scoreAndPick(runId, beat.index, query, beat.text, videoContext, pool);
     for (const s of scored) if (!bestSeen || s.score > bestSeen.score) bestSeen = { score: s.score, provider: s.hit.provider ?? "?" };
@@ -1133,8 +1744,14 @@ async function acquireReal(
   // didn't clear the bar, BEFORE giving up to AI. The clip's own frame is scored
   // by the same vision pass (relevance + reject on-screen text), so a clip is
   // only used if it actually matches and is clean.
-  const yt = await youtubeScoredFallback(runId, beat, query, beatDurSec, outPath, usedIds, videoContext, threshold);
-  if (yt) return yt;
+  // Patch A — runs for any beat that did NOT already try YouTube-first: archival
+  // (youtubeFirst) already probed YouTube and is excluded here; contemporary beats
+  // now get the stock → YouTube → AI fallback that YT_ROUTING=1 had removed. Legacy
+  // (YT_ROUTING=0, youtubeFirst always false) keeps the end-fallback for all — unchanged.
+  if (!youtubeFirst) {
+    const yt = await youtubeScoredFallback(runId, beat, query, beatDurSec, outPath, usedIds, videoContext);
+    if (yt) return yt;
+  }
 
   log(runId, "warn", `Beat ${beat.index}: real retrieval exhausted after 3 attempts — routing to AI (bestScore=${bestSeen ? bestSeen.score : "n/a"}, bestProvider=${bestSeen ? bestSeen.provider : "—"}, finalQuery="${lastSearchQuery}")`, { stage: "visual" });
   return null;
@@ -1172,7 +1789,9 @@ async function scoreLocalImage(
   sceneQuery: string,
   sceneText: string,
   videoContext: string | undefined,
-  filePath: string
+  filePath: string,
+  mode: "ai" | "footage" = "ai",
+  footageKind?: "archival" | "contemporary" | "conceptual"
 ): Promise<number> {
   const apiKey = getSetting("GOOGLE_API_KEY");
   if (!apiKey) return 100; // can't judge → accept
@@ -1185,13 +1804,64 @@ async function scoreLocalImage(
     return 100;
   }
   const mime = filePath.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+  // AI-still QC (nano-banana) vs REAL-footage QC (YouTube/archival/broadcast). The
+  // footage rubric judges relevance/usability and must NOT penalize legitimate
+  // real-world video traits (overlays, grain, low-res) that the AI rubric rejects.
   const instr =
-    `You are quality-checking ONE AI-generated image for a documentary scene.\n` +
-    `OVERALL VIDEO TOPIC: "${(videoContext || sceneText).slice(0, 300)}"\n` +
-    `THIS SCENE: "${sceneText.slice(0, 200)}"\nWANTED VISUAL: "${sceneQuery}"\n` +
-    `Score 0-100: does the IMAGE fit this scene AND the topic, look photorealistic and high quality, ` +
-    `and contain NO readable text/letters/captions/fake labels? Any baked-in text, gibberish words, fantasy/abstract look, ` +
-    `or off-topic subject must score LOW. Return STRICTLY JSON {"score":<int>}.`;
+    mode === "footage"
+      ? `You are judging ONE FRAME from a REAL stock/archival/broadcast VIDEO clip for a documentary scene. ` +
+        `This is REAL footage, NOT an AI image — normal real-world video traits are EXPECTED and must NOT lower the score: ` +
+        `small peripheral channel/network logos or bugs, small timestamps, film grain, analog softness, ` +
+        `low/standard resolution, letterboxing, archival artifacts, and real public figures. ` +
+        `Historical television footage, documentaries, and archival news footage are valid even if grainy, soft, or low-resolution.\n` +
+        `OVERALL VIDEO TOPIC: "${(videoContext || sceneText).slice(0, 300)}"\n` +
+        `THIS SCENE: "${sceneText.slice(0, 200)}"\nWANTED SUBJECT: "${sceneQuery}"\n` +
+        `Score 0-100 on whether this frame is USABLE B-roll for the scene, judged ONLY on: ` +
+        `(1) semantic relevance — does it show the wanted subject/scene? (DOMINANT factor). A recognizable person ` +
+        `matching the query is NOT sufficient on its own: the SETTING / LOCATION / COMPANY / EVENT in the frame must ALSO ` +
+        `be consistent with the wanted scene and the overall video topic. If the right person appears in a clearly ` +
+        `different place or context than the narration describes (e.g. the wanted scene is a Tesla factory interior but ` +
+        `the frame is a SpaceX office or a neutral studio), score 40 or below as OFF-CONTEXT — identity alone is not relevance; ` +
+        `(2) subject visibility & framing — is the subject actually visible and usably framed?; ` +
+        `(3) frame integrity — intact image, not black, not a fade/transition, not corrupted/garbled. ` +
+        `Score LOW (0-40) ONLY if the subject is wrong or absent, the footage is irrelevant, the frame is ` +
+        `black/transition/corrupted/unusable, OR a watermark/graphic is so large it covers the subject. ` +
+        `CLEAN-FRAME RULE: score 40 or below if the frame carries PROMINENT burned-in text that would end up in our ` +
+        `final video — subtitles / closed-captions, large titles or headlines, kinetic typography, quote/lyric overlays, ` +
+        `a dominating lower-third name banner, or a large watermark. We must show CLEAN footage; readable on-screen text ` +
+        `from someone else's edit is disqualifying. (A SMALL peripheral channel logo/bug or a small timestamp is still acceptable.) ` +
+        `Do NOT lower the score for small peripheral logos, grain, softness, or low resolution ` +
+        `(unless the subject is unidentifiable), or for the clip being real archival/broadcast material. ` +
+        `NON-B-ROLL RULE (Patch 2.3b): score 39 or BELOW when the frame's PRIMARY content is a TALKING-HEAD / ` +
+        `PRESENTATION format rather than depictive B-roll — i.e. a modern person addressing the camera in an ` +
+        `interview, podcast, webcam/selfie shot, news-desk anchor, YouTuber/creator commentary, conference keynote ` +
+        `or lecture-to-camera, reaction video, screencast, or a slide/presentation deck. These are commentary ABOUT ` +
+        `the subject, not footage OF it. ` +
+        `CARVE-OUT (do NOT penalize): when the person/event on screen IS the wanted subject itself — a historical or ` +
+        `newsworthy figure giving the actual depicted address or press conference (e.g. Nixon's resignation, a JFK ` +
+        `speech), or genuine archival/broadcast footage OF the real event — that is valid B-roll, score it normally. ` +
+        `Distinguish by cues: modern studio/webcam/podcast set, slides, or a pundit commenting → reject; archival ` +
+        `podium/broadcast of the real moment, or the named subject themselves → keep.\n` +
+        `ALSO report three observations our pipeline enforces (report what you SEE — do not fold them into the score): ` +
+        `"text" = "prominent" if the frame carries readable burned-in text that would land in our final video ` +
+        `(subtitles/closed-captions, large titles/headlines, kinetic typography, code, quote/lyric overlays, a ` +
+        `dominating lower-third name banner, or a large watermark); "minor" for only a small peripheral channel ` +
+        `logo/bug or a small timestamp; "none" if clean. ` +
+        `"context_ok" = false if the setting/location/company/event clearly contradicts the wanted scene ` +
+        `(right person but wrong place/event, e.g. a courtroom or a SpaceX office when a Tesla factory was wanted), else true. ` +
+        `"talking_head" = "yes" if the frame's PRIMARY content is a THIRD-PARTY talking-head / presentation format — ` +
+        `a modern presenter, YouTuber/creator, host, news anchor, or pundit addressing the camera in an interview, ` +
+        `podcast, webcam/selfie shot, news desk, reaction/commentary, conference keynote or lecture-to-camera, or a ` +
+        `slide/presentation deck. CARVE-OUT: report "no" when the person/event shown IS the wanted subject itself ` +
+        `(a historical or newsworthy figure giving the actual depicted address or press conference, or genuine ` +
+        `archival/broadcast footage OF the real event); "no" for ordinary depictive B-roll with no presenter.\n` +
+        `Return STRICTLY JSON {"score":<int>,"text":"none|minor|prominent","context_ok":<true|false>,"talking_head":"yes|no"}. No markdown.`
+      : `You are quality-checking ONE AI-generated image for a documentary scene.\n` +
+        `OVERALL VIDEO TOPIC: "${(videoContext || sceneText).slice(0, 300)}"\n` +
+        `THIS SCENE: "${sceneText.slice(0, 200)}"\nWANTED VISUAL: "${sceneQuery}"\n` +
+        `Score 0-100: does the IMAGE fit this scene AND the topic, look photorealistic and high quality, ` +
+        `and contain NO readable text/letters/captions/fake labels? Any baked-in text, gibberish words, fantasy/abstract look, ` +
+        `or off-topic subject must score LOW. Return STRICTLY JSON {"score":<int>}.`;
   try {
     const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL") || "gemini-2.5-flash";
     const r = await fetch(
@@ -1208,8 +1878,30 @@ async function scoreLocalImage(
     if (!r.ok) throw new Error(`Gemini ${r.status}`);
     const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
     const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-    const m = JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? text) as { score?: number };
-    return Number.isFinite(m.score) ? Math.max(0, Math.min(100, Number(m.score))) : 100;
+    const m = JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? text) as { score?: number; text?: string; context_ok?: boolean; talking_head?: string };
+    let s = Number.isFinite(m.score) ? Math.max(0, Math.min(100, Number(m.score))) : 100;
+    // Footage-only deterministic gates — we enforce policy in code, not by asking the
+    // (no-thinking) scorer to self-penalize a buried rule (which it ignored, scoring text
+    // frames 100). Fields absent (model didn't report) → graceful no-op (relevance only).
+    if (mode === "footage") {
+      // T1/T2 — PROMINENT burned-in text vetoes the frame: return sentinel -1 (the YouTube
+      // caller hard-rejects the clip on any negative frame). WI-5 — EXCEPT archival: real
+      // newsreels carry intertitles/chyrons, so footage_kind=archival tolerates text (the
+      // frame keeps its relevance score instead of being vetoed).
+      const allowText = footageKind === "archival";
+      if (!allowText && typeof m.text === "string" && m.text.trim().toLowerCase() === "prominent") return -1;
+      // R1 — third-party talking-head hard-veto: sentinel -2, consumed IDENTICALLY to the text
+      // veto (-1) by the YouTube caller's `perFrame.some(s => s < 0)` (and excluded from the
+      // clipScore math by `perFrame.filter(s => s >= 0)`). The carve-out is baked into the rubric
+      // (it reports "no" when the person IS the wanted subject / genuine archival broadcast), so
+      // legit subject/archival footage is never vetoed — only THIRD-PARTY presenters. Gated by
+      // YT_HEAD_VETO (default "0") → byte-identical to today until the flag is set.
+      if (getSetting("YT_HEAD_VETO") === "1" && typeof m.talking_head === "string" && m.talking_head.trim().toLowerCase() === "yes") return -2;
+      // B1 — right subject but wrong setting/event → cap off-context (≤39) so a clip whose
+      // frames are all off-context fails the corroboration bar and the next candidate is tried.
+      if (m.context_ok === false) s = Math.min(s, 39);
+    }
+    return s;
   } catch {
     return 100; // fail-open
   }
@@ -1284,6 +1976,9 @@ async function acquireAi(
         await downloadKie(url, tmpImg);
       } catch (e) {
         log(runId, "debug", `Beat ${beat.index}: AI image gen failed (${(e as Error).message.slice(0, 80)})`, { stage: "visual" });
+        // WI-6 — back off between failed kie attempts so a transient "internal error" blip is
+        // outlasted by the retry window (instant re-tries used to all hit the same outage).
+        if (attempt < maxAttempts - 1) await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
         continue;
       }
       const score = maxAttempts === 1 ? 100 : await scoreLocalImage(runId, beat.index, gateQuery, beat.text, videoContext, tmpImg);
@@ -1298,11 +1993,15 @@ async function acquireAi(
         log(runId, "info", `Beat ${beat.index}: AI image scored ${score}% (<${threshold}) — regenerating ${attempt + 1}/${maxAttempts - 1}`, { stage: "visual" });
       }
     }
-    if (!best) throw new Error(`AI image generation produced nothing for beat ${beat.index}`);
-    kenBurns(best.path, outPath, beatDurSec, beat.index % 2 === 1, resolution);
-    try { fs.unlinkSync(best.path); } catch {}
-    log(runId, "info", `Beat ${beat.index}: AI still via kie.ai/nano-banana + Ken Burns — match ${best.score}%`, { stage: "visual" });
-    return { path: outPath, kind: "ai", provider: "kie:nano-banana" };
+    if (best) {
+      kenBurns(best.path, outPath, beatDurSec, beat.index % 2 === 1, resolution);
+      try { fs.unlinkSync(best.path); } catch {}
+      log(runId, "info", `Beat ${beat.index}: AI still via kie.ai/nano-banana + Ken Burns — match ${best.score}%`, { stage: "visual" });
+      return { path: outPath, kind: "ai", provider: "kie:nano-banana" };
+    }
+    // WI-6 — kie.ai produced nothing (e.g. sustained "internal error"); don't lose the beat —
+    // fall through to the 69labs/Grok engine below before giving up (throws only if THAT fails too).
+    log(runId, "warn", `Beat ${beat.index}: kie.ai produced nothing after ${maxAttempts} attempts — falling back to 69labs/Grok`, { stage: "visual" });
   }
   const prompt = buildPrompt("");
 
@@ -1342,7 +2041,25 @@ export async function acquireVisual(
     if (aiReason) {
       log(runId, "debug", `Beat ${beat.index}: routing to AI (shouldPreferAi: keyword="${aiReason}")`, { stage: "visual" });
     } else {
-      const real = await acquireReal(runId, beat, beatDurSec, outPath, usedIds, opts.resolution, opts.videoContext);
+      // Patch 2.4b — modality routing: ARCHIVAL beats try YouTube first (old
+      // broadcast/newsreel footage stock lacks); contemporary/conceptual beats stay
+      // Stock→AI even when they name a modern entity (the NVIDIA/Goldman fix). When the
+      // planner emitted no footage_kind (undefined: 503/old beats), fall back to the
+      // legacy entity proxy so behavior is byte-identical. Gated by YT_ROUTING (default off).
+      const archival = beat.footageKind === "archival";
+      const contemporary = beat.footageKind === "contemporary";
+      const legacyEntity = beat.footageKind === undefined && beat.queryType === "entity";
+      // Y1 — YT_PREFER widens YouTube-first onto contemporary beats (entity+generic);
+      // conceptual is never footage_kind=contemporary so it stays AI. Archival/legacy
+      // unchanged. Off by default → byte-identical to Patch A until the flag is set.
+      const ytPrefer = getSetting("YT_PREFER") === "1";
+      const youtubeFirst =
+        getSetting("YT_ROUTING") === "1" && (archival || legacyEntity || (ytPrefer && contemporary));
+      if (youtubeFirst) {
+        const why = archival ? "footage_kind=archival" : contemporary ? "footage_kind=contemporary (YT_PREFER)" : "legacy entity proxy";
+        log(runId, "debug", `Beat ${beat.index}: YouTube-first (${why})`, { stage: "visual" });
+      }
+      const real = await acquireReal(runId, beat, beatDurSec, outPath, usedIds, opts.resolution, opts.videoContext, youtubeFirst);
       if (real) return real;
       // Reason (poolIsWeak / exhausted-after-3-attempts) is logged inside acquireReal.
     }

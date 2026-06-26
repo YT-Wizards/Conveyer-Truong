@@ -39,6 +39,7 @@ export default function CreerVideoPage() {
   const [secondsPerVisual, setSecondsPerVisual] = useState(4.5);
   const [avatarPercent, setAvatarPercent] = useState(15);
   const [visualPrompt, setVisualPrompt] = useState("");
+  const [sceneTransitions, setSceneTransitions] = useState(false);
   const [busy, setBusy] = useState(false);
   // Whether a saved draft already chose the avatar — so the avatars fetch below
   // doesn't auto-select the first one over the user's restored choice.
@@ -61,6 +62,7 @@ export default function CreerVideoPage() {
       if (Number.isFinite(d.secondsPerVisual)) setSecondsPerVisual(d.secondsPerVisual);
       if (Number.isFinite(d.avatarPercent)) setAvatarPercent(d.avatarPercent);
       if (typeof d.visualPrompt === "string") setVisualPrompt(d.visualPrompt);
+      if (typeof d.sceneTransitions === "boolean") setSceneTransitions(d.sceneTransitions);
     } catch { /* ignore corrupt draft */ }
     restored.current = true;
   }, []);
@@ -70,9 +72,9 @@ export default function CreerVideoPage() {
   useEffect(() => {
     if (!restored.current) return;
     try {
-      localStorage.setItem(DRAFT_KEY, JSON.stringify({ title, script, channelId, avatarId, visualMode, realPercent, secondsPerVisual, avatarPercent, visualPrompt }));
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ title, script, channelId, avatarId, visualMode, realPercent, secondsPerVisual, avatarPercent, visualPrompt, sceneTransitions }));
     } catch { /* quota / private mode */ }
-  }, [title, script, channelId, avatarId, visualMode, realPercent, secondsPerVisual, avatarPercent, visualPrompt]);
+  }, [title, script, channelId, avatarId, visualMode, realPercent, secondsPerVisual, avatarPercent, visualPrompt, sceneTransitions]);
 
   useEffect(() => {
     fetch("/api/avatars")
@@ -122,6 +124,7 @@ export default function CreerVideoPage() {
           // Empty → undefined so the channel's saved prompt (or the default)
           // still applies; a typed prompt overrides the channel for this run.
           visualPrompt: visualPrompt.trim() || undefined,
+          sceneTransitions,
         }),
       });
       const j = await r.json().catch(() => ({}));
@@ -291,6 +294,19 @@ export default function CreerVideoPage() {
                 <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
                   {avatarId == null ? tr("Choisissez un avatar pour activer.", "Pick an avatar to enable.") : tr("Fréquence d'apparition de l'avatar.", "How often the avatar appears.")}
                 </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="label" style={{ display: "flex", alignItems: "center", gap: 10, cursor: "pointer" }}>
+                <input type="checkbox" checked={sceneTransitions} onChange={(e) => setSceneTransitions(e.target.checked)} />
+                {tr("Transitions entre scènes (fondu au noir)", "Scene transitions (dip to black)")}
+              </label>
+              <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
+                {tr(
+                  "Court fondu au noir entre chaque plan. Désactivé = coupures franches (par défaut). Durée réglable dans Réglages avancés.",
+                  "A brief dip to black between beats. Off = hard cuts (default). Duration is set in Advanced settings."
+                )}
               </div>
             </div>
           </div>
