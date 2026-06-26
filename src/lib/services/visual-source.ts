@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { getSetting } from "../settings";
+import { resolveFfmpeg } from "../ffmpeg-bin";
 import { log } from "../logger";
 import { kenBurns } from "./ken-burns";
 import { animateScene } from "./img2vid";
@@ -953,7 +954,7 @@ async function materialize(
 }
 
 function ffmpegBinPath(): string {
-  return getSetting("FFMPEG_PATH") || "ffmpeg";
+  return resolveFfmpeg();
 }
 
 /** Grab a representative frame (~1s in) from a clip for vision scoring. */

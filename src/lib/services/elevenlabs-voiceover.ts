@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { getSetting } from "../settings";
+import { resolveFfmpeg } from "../ffmpeg-bin";
 import { log } from "../logger";
 import { probeDurationSafe } from "./video-assemble";
 import { synthesizeFullScript } from "./tts";
@@ -178,7 +179,7 @@ async function alignWords(runId: string, mp3Path: string, script: string, durati
 
 /** Groq Whisper (whisper-large-v3) word-level timestamps. */
 async function whisperWords(mp3Path: string, groqKey: string): Promise<WordTiming[]> {
-  const ff = getSetting("FFMPEG_PATH") || "ffmpeg";
+  const ff = resolveFfmpeg();
   const wav = path.join(os.tmpdir(), `vo-align-${process.pid}-${Date.now()}.mp3`);
   const ex = spawnSync(ff, ["-y", "-i", mp3Path, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", wav], { stdio: "pipe" });
   if (ex.status !== 0) throw new Error("ffmpeg audio extract for alignment failed");
@@ -294,7 +295,7 @@ async function synthesizeElevenLabs(
       chunkPaths.map((p) => `file '${p.replace(/\\/g, "/").replace(/'/g, "'\\''")}'`).join("\n"),
       "utf-8"
     );
-    const ff = getSetting("FFMPEG_PATH") || "ffmpeg";
+    const ff = resolveFfmpeg();
     const r = spawnSync(ff, ["-y", "-f", "concat", "-safe", "0", "-i", listPath, "-c", "copy", outPath], {
       stdio: "pipe",
     });

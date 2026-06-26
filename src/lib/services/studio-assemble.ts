@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { getSetting } from "../settings";
+import { resolveFfmpeg } from "../ffmpeg-bin";
 import { log } from "../logger";
 import type { Beat } from "./studio-plan";
 
@@ -42,7 +43,7 @@ function dims(resolution?: string): { w: number; h: number; fps: number } {
 }
 
 function ffmpegBin(): string {
-  return getSetting("FFMPEG_PATH") || "ffmpeg";
+  return resolveFfmpeg();
 }
 
 function runFfmpeg(args: string[]): void {

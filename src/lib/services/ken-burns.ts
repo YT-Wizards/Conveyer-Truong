@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { getSetting } from "../settings";
+import { resolveFfmpeg } from "../ffmpeg-bin";
 
 /**
  * Ken Burns — turn a STILL image into an N-second motion clip with a slow,
@@ -12,7 +13,7 @@ import { getSetting } from "../settings";
  */
 
 function ffmpegBin(): string {
-  return getSetting("FFMPEG_PATH") || "ffmpeg";
+  return resolveFfmpeg();
 }
 
 export function parseResolution(res: string | undefined): { w: number; h: number } {

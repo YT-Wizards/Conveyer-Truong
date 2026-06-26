@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import db from "./db";
 import { log } from "./logger";
 import { getSetting } from "./settings";
+import { resolveFfmpeg } from "./ffmpeg-bin";
 import { getRunDir } from "./run-paths";
 import { pLimit } from "./plimit";
 import { checkCancelled, clearCancelled, CancelledError } from "./cancellation";
@@ -258,7 +259,7 @@ function placeholder(dir: string, beat: Beat, resolution?: string): string {
   const fps = Math.max(1, Number(getSetting("VIDEO_FPS") || "30"));
   const dur = Math.max(0.3, (beat.endMs - beat.startMs) / 1000).toFixed(3);
   const color = getSetting("AVATAR_BACKGROUND") || "#101418";
-  const ff = getSetting("FFMPEG_PATH") || "ffmpeg";
+  const ff = resolveFfmpeg();
   const r = spawnSync(
     ff,
     [

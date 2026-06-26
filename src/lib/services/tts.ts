@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { getSetting } from "../settings";
+import { resolveFfmpeg } from "../ffmpeg-bin";
 import { log } from "../logger";
 import type { Scene } from "./scene-split";
 import { createTtsJob, pollJob, downloadJob } from "./labs69";
@@ -142,7 +143,7 @@ export async function synthesizeFullScript(
     fs.writeFileSync(concatListPath, listLines + "\n", "utf-8");
     const { spawnSync } = await import("node:child_process");
     const r = spawnSync(
-      "ffmpeg",
+      resolveFfmpeg(),
       ["-y", "-f", "concat", "-safe", "0", "-i", concatListPath, "-c", "copy", outPath],
       { stdio: "pipe" }
     );

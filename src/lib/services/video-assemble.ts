@@ -2,6 +2,7 @@ import path from "node:path";
 import fs from "node:fs";
 import ffmpeg from "fluent-ffmpeg";
 import { getSetting } from "../settings";
+import { resolveFfmpeg, resolveFfprobe } from "../ffmpeg-bin";
 import { log } from "../logger";
 import { pLimit } from "../plimit";
 import type { Scene } from "./scene-split";
@@ -115,14 +116,14 @@ export async function assembleVideo(
   return finalPath;
 }
 
-/** Points fluent-ffmpeg at the ffmpeg/ffprobe binaries from the FFMPEG_PATH setting. */
+/** Points fluent-ffmpeg at the resolved ffmpeg/ffprobe (FFMPEG_PATH -> bundled ./bin -> system PATH). */
 function ensureFfmpegPaths(): void {
-  const ffmpegPath = getSetting("FFMPEG_PATH");
-  if (!ffmpegPath) return;
-  ffmpeg.setFfmpegPath(ffmpegPath);
-  // ffprobe lives next to ffmpeg in the same bin/ folder
-  const ffprobePath = ffmpegPath.replace(/ffmpeg(\.exe)?$/i, "ffprobe$1");
-  if (fs.existsSync(ffprobePath)) ffmpeg.setFfprobePath(ffprobePath);
+  const ffmpegBin = resolveFfmpeg();
+  // Bare "ffmpeg"/"ffprobe" are fluent-ffmpeg's own defaults — only override when
+  // we resolved a real path (FFMPEG_PATH or a bundled ./bin binary).
+  if (ffmpegBin !== "ffmpeg") ffmpeg.setFfmpegPath(ffmpegBin);
+  const ffprobeBin = resolveFfprobe();
+  if (ffprobeBin !== "ffprobe" && fs.existsSync(ffprobeBin)) ffmpeg.setFfprobePath(ffprobeBin);
 }
 
 /** Reads the exact audio duration via ffprobe. */

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { getSetting } from "../settings";
+import { resolveFfmpeg } from "../ffmpeg-bin";
 import { log } from "../logger";
 
 /**
@@ -32,7 +33,7 @@ export interface MediaTranscript {
 
 /** Extract a small mono 16 kHz mp3 from any media file (video or audio). */
 function extractAudio(inputPath: string, outPath: string): void {
-  const ffmpegBin = getSetting("FFMPEG_PATH") || "ffmpeg";
+  const ffmpegBin = resolveFfmpeg();
   const r = spawnSync(
     ffmpegBin,
     ["-y", "-i", inputPath, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", outPath],
