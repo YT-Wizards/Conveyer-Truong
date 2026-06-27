@@ -80,6 +80,27 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_run_logs_run ON run_logs(run_id, id);
 
+  -- Per-run cost ledger (Cost Monitoring). Append-only: ONE row per metered API
+  -- event. We never read-modify-write a running total, so concurrent beats can
+  -- INSERT freely with no race. The Costs page aggregates by run_id at read time.
+  --   provider   — granular source: 'elevenlabs'|'gemini'|'kie:nano-banana'|'kie:veo'|'heygen'|'69labs'…
+  --   category   — UI bucket: 'elevenlabs'|'geminiText'|'geminiVision'|'aiProviders'
+  --   units      — chars / tokens / images / video-seconds / clips (for audit)
+  --   amount_eur — computed from configurable rates in pricing.ts (EUR)
+  --   estimated  — 1 = derived from our rate constants, not provider-billed truth
+  CREATE TABLE IF NOT EXISTS run_costs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    ts TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    provider TEXT NOT NULL,
+    category TEXT NOT NULL,
+    units REAL NOT NULL DEFAULT 0,
+    unit_label TEXT,
+    amount_eur REAL NOT NULL DEFAULT 0,
+    estimated INTEGER NOT NULL DEFAULT 1
+  );
+  CREATE INDEX IF NOT EXISTS idx_run_costs_run ON run_costs(run_id);
+
   -- Avatar library — the recurring, "memorized" presenters created from a
   -- reference photo. One row per named avatar.
   --   engine        — 'talking_photo' (default, no training) | 'photo_avatar_group' (trained)
@@ -138,6 +159,9 @@ function tryAddColumn(table: string, columnDecl: string): void {
 }
 
 tryAddColumn("runs", "folder_name TEXT");
+// Final video length in seconds (Cost Monitoring). Persisted at pipeline
+// completion from the voiceover duration; null on old runs → cost/min shows "—".
+tryAddColumn("runs", "duration_sec REAL");
 // Drive references — set by run-upload.ts after a successful sync.
 tryAddColumn("runs", "drive_clips_folder_id TEXT");
 tryAddColumn("runs", "drive_final_video_id TEXT");

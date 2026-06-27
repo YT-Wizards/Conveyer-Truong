@@ -7,6 +7,7 @@ import { resolveFfmpeg } from "../ffmpeg-bin";
 import { log } from "../logger";
 import { probeDurationSafe } from "./video-assemble";
 import { synthesizeFullScript } from "./tts";
+import { recordElevenlabs } from "./cost-ledger";
 
 /**
  * ElevenLabs full-script voiceover WITH word timings.
@@ -263,6 +264,8 @@ async function synthesizeElevenLabs(
     }
     const json = (await resp.json()) as TimestampsResponse;
     if (!json.audio_base64) throw new Error("ElevenLabs returned no audio");
+    // Cost Monitoring — billed per character of synthesized text.
+    recordElevenlabs(runId, text.length);
 
     const chunkPath = path.join(outDir, `voiceover_${String(i).padStart(2, "0")}.mp3`);
     fs.writeFileSync(chunkPath, Buffer.from(json.audio_base64, "base64"));

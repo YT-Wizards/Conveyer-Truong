@@ -14,6 +14,7 @@ import { planBeats, type Beat } from "./services/studio-plan";
 import { acquireVisual } from "./services/visual-source";
 import { generateAvatarClip, type AvatarHandle } from "./services/heygen-video";
 import { assembleStudioVideo, sliceAudio, decodeToWav, type RenderBeat } from "./services/studio-assemble";
+import { recordHeygen } from "./services/cost-ledger";
 
 /**
  * AVATAR DOCUMENTARY pipeline.
@@ -28,6 +29,8 @@ import { assembleStudioVideo, sliceAudio, decodeToWav, type RenderBeat } from ".
 const updateRun = db.prepare(
   "UPDATE runs SET status = ?, output_path = ?, updated_at = datetime('now') WHERE id = ?"
 );
+// Cost Monitoring — final video length, persisted once at completion (cost/min).
+const setDuration = db.prepare("UPDATE runs SET duration_sec = ? WHERE id = ?");
 const getConfigStmt = db.prepare("SELECT config_json FROM runs WHERE id = ?");
 const getAvatarSnapStmt = db.prepare(
   "SELECT avatar_db_id, avatar_engine, avatar_heygen_id, avatar_image_key, avatar_use_iv, avatar_motion_prompt FROM runs WHERE id = ?"
@@ -201,6 +204,8 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
             await limitAvatar(() =>
               generateAvatarClip(runId, avatar, beatAudio, clip, { title: `beat ${beat.index}`, resolution: cfg.format })
             );
+            // Cost Monitoring — HeyGen billed per generated clip-second (this beat slice).
+            recordHeygen(runId, Math.max(0, (beat.endMs - beat.startMs) / 1000));
             avatarClipPath = clip;
           } catch (e) {
             log(runId, "warn", `Beat ${beat.index} avatar failed (${(e as Error).message.slice(0, 140)}) — using b-roll for it`, {
@@ -279,6 +284,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
 
     // 4. Composite over the master voiceover.
     const finalPath = await assembleStudioVideo(runId, voiceover.filePath, renderBeats, runDir, cfg.format, cfg.sceneTransitions);
+    try { setDuration.run(voiceover.durationSec, runId); } catch {} // Cost Monitoring — fail-open
     updateRun.run("done", finalPath, runId);
     log(runId, "success", "Pipeline complete", { stage: "pipeline", data: { finalPath } });
   } catch (e) {

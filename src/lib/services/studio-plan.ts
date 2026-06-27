@@ -1,6 +1,7 @@
 import { getSetting } from "../settings";
 import { log } from "../logger";
 import type { WordTiming } from "./elevenlabs-voiceover";
+import { recordGemini } from "./cost-ledger";
 
 /**
  * Beat planner.
@@ -291,8 +292,13 @@ async function requestPlanChunk(prompt: string, runId: string, apiKey: string, m
         clearTimeout(tt);
       }
       if (!r.ok) throw new Error(`Gemini ${r.status}: ${(await r.text()).slice(0, 200)}`);
-      const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+      const j = (await r.json()) as {
+        candidates?: { content?: { parts?: { text?: string }[] } }[];
+        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+      };
       const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+      // Cost Monitoring — planner is a Gemini text call; meter real token usage.
+      recordGemini(runId, "geminiText", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, useModel);
       return JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as GeminiQuery[];
     } catch (e) {
       lastErr = (e as Error).message;

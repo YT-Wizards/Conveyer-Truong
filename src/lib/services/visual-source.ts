@@ -8,6 +8,7 @@ import { log } from "../logger";
 import { kenBurns } from "./ken-burns";
 import { animateScene } from "./img2vid";
 import { generateImageUrl, generateVideoUrl, downloadKie } from "./kie";
+import { recordGemini, recordKieImage, recordKieVeo, recordLabs69 } from "./cost-ledger";
 import {
   searchPexelsVideos,
   pickBestVideoFile,
@@ -1114,7 +1115,13 @@ async function scoreAndPick(
         }
       );
       if (!r.ok) throw new Error(`Gemini ${r.status}`);
-      const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[] };
+      const j = (await r.json()) as {
+        candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
+        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+      };
+      // Cost Monitoring — vision scoring; image tokens are inside promptTokenCount.
+      // Recorded before the empty-body check so billed MAX_TOKENS retries count too.
+      recordGemini(runId, "geminiVision", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, model);
       const cand = j.candidates?.[0];
       const text = cand?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
       if (!text.trim()) throw new Error(`empty response (finishReason=${cand?.finishReason ?? "?"})`);
@@ -1259,7 +1266,12 @@ async function detectTextRegion(runId: string, framePath: string): Promise<"lowe
       }),
     });
     if (!r.ok) throw new Error(`Gemini ${r.status}`);
-    const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    const j = (await r.json()) as {
+      candidates?: { content?: { parts?: { text?: string }[] } }[];
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+    };
+    // Cost Monitoring — crop-recovery text-region localization is a vision call.
+    recordGemini(runId, "geminiVision", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, model);
     const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
     const reg = (JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? text) as { region?: string }).region?.trim().toLowerCase() ?? "none";
     return (["lower", "upper", "center", "full", "scattered"] as const).find((x) => x === reg) ?? "none";
@@ -1430,7 +1442,12 @@ async function rerankByTitle(
       }),
     });
     if (!r.ok) throw new Error(`Gemini ${r.status}`);
-    const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    const j = (await r.json()) as {
+      candidates?: { content?: { parts?: { text?: string }[] } }[];
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+    };
+    // Cost Monitoring — title-rerank is a Gemini text call.
+    recordGemini(runId, "geminiText", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, model);
     const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
     const arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as { i: number; relevance: number; cleanliness: number }[];
     // Combined = relevance·cleanliness/100. Candidates the model didn't score keep combined 0 (sink to tail).
@@ -1980,7 +1997,12 @@ async function scoreLocalImage(
       }
     );
     if (!r.ok) throw new Error(`Gemini ${r.status}`);
-    const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    const j = (await r.json()) as {
+      candidates?: { content?: { parts?: { text?: string }[] } }[];
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+    };
+    // Cost Monitoring — per-frame / AI-gate vision scoring (the heaviest vision path).
+    recordGemini(runId, "geminiVision", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, model);
     const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
     const m = JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? text) as { score?: number; text?: string; context_ok?: boolean; talking_head?: string };
     let s = Number.isFinite(m.score) ? Math.max(0, Math.min(100, Number(m.score))) : 100;
@@ -2061,8 +2083,10 @@ async function acquireAi(
       // beat: log once and fall through to the nano-banana image branch below.
       // Only if that also fails does acquireAi throw → pipeline neighbour reuse.
       try {
-        const url = await generateVideoUrl(runId, buildPrompt(""), aspect, Math.ceil(beatDurSec));
+        const veoSec = Math.ceil(beatDurSec);
+        const url = await generateVideoUrl(runId, buildPrompt(""), aspect, veoSec);
         await downloadKie(url, outPath);
+        recordKieVeo(runId, veoSec); // Cost Monitoring — Veo billed per video-second
         log(runId, "info", `Beat ${beat.index}: AI video via kie.ai/Veo`, { stage: "visual" });
         return { path: outPath, kind: "ai", provider: "kie:veo" };
       } catch (e) {
@@ -2078,6 +2102,7 @@ async function acquireAi(
       try {
         const url = await generateImageUrl(runId, buildPrompt(VARIANTS[attempt % VARIANTS.length]), aspect);
         await downloadKie(url, tmpImg);
+        recordKieImage(runId); // Cost Monitoring — every generated image is billed (incl. regens)
       } catch (e) {
         log(runId, "debug", `Beat ${beat.index}: AI image gen failed (${(e as Error).message.slice(0, 80)})`, { stage: "visual" });
         // WI-6 — back off between failed kie attempts so a transient "internal error" blip is
@@ -2119,6 +2144,7 @@ async function acquireAi(
   };
   const generated = await animateScene(runId, pseudo, null, dir, { motionOverride: null });
   if (!generated) throw new Error(`AI generation produced no clip for beat ${beat.index}`);
+  recordLabs69(runId); // Cost Monitoring — 69labs/Grok b-roll (rate TODO; unit logged)
   if (path.resolve(generated) !== path.resolve(outPath)) {
     fs.renameSync(generated, outPath);
   }

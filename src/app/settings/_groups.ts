@@ -490,6 +490,67 @@ export const ALL_GROUPS: Group[] = [
       },
     ],
   },
+  {
+    title: "Cost Monitoring Rates",
+    subtitle:
+      "Per-unit prices used by the Costs page. Defaults are documented public list prices in USD, converted to EUR. Set these to YOUR actual plan rates — ElevenLabs / HeyGen / kie are plan-dependent, so adjust them to match what you're billed. The Costs page shows estimates from these numbers, not provider invoices.",
+    fields: [
+      {
+        key: "COST_USD_TO_EUR",
+        label: "USD → EUR rate",
+        desc: "Exchange rate used to convert provider USD list prices into the EUR shown on the Costs page.",
+        examples: "e.g. 0.92",
+      },
+      {
+        key: "COST_ELEVENLABS_TIER",
+        label: "ElevenLabs — subscription plan",
+        desc: "Pick your ElevenLabs plan and the per-character rate is computed automatically (price ÷ included credits, multilingual_v2 = 1 credit/char; Flash/Turbo models auto-halved). Choose Custom to enter your own rate below.",
+        options: ["Free", "Starter", "Creator", "Pro", "Scale", "Business", "Custom"],
+      },
+      {
+        key: "COST_ELEVENLABS_USD_PER_1K_CHARS",
+        label: "ElevenLabs — USD per 1,000 characters (Custom)",
+        desc: "Used only when the plan above is Custom. ElevenLabs bills per character — set your plan's effective rate (monthly price ÷ included credits × 1000).",
+        examples: "Creator ≈ 0.22 · Pro ≈ 0.198 · Scale ≈ 0.165 · Business ≈ 0.12",
+      },
+      {
+        key: "COST_GEMINI_IN_USD_PER_1M",
+        label: "Gemini — USD per 1M input tokens",
+        desc: "Input/prompt token price for the planner, title-rerank and vision scoring model. Default 0.30 = Gemini 2.5 Flash.",
+        examples: "2.5 Flash = 0.30",
+      },
+      {
+        key: "COST_GEMINI_OUT_USD_PER_1M",
+        label: "Gemini — USD per 1M output tokens",
+        desc: "Output token price for the same Gemini model. Default 2.50 = Gemini 2.5 Flash.",
+        examples: "2.5 Flash = 2.50",
+      },
+      {
+        key: "COST_KIE_IMAGE_USD",
+        label: "kie.ai nano-banana — USD per image",
+        desc: "Cost per generated AI still (counts every regeneration attempt). Set to your kie.ai credit cost per image.",
+        examples: "e.g. 0.02",
+      },
+      {
+        key: "COST_KIE_VEO_USD_PER_SEC",
+        label: "kie.ai Veo — USD per video-second",
+        desc: "Cost per second of generated Veo AI video.",
+        examples: "e.g. 0.40",
+      },
+      {
+        key: "COST_HEYGEN_TIER",
+        label: "HeyGen — subscription plan",
+        desc: "Pick your HeyGen plan to derive the per-minute rate (~1 credit = 1 min). HeyGen credits & price vary by plan and avatar engine, so these are approximate list-price figures — verify in your dashboard, or choose Custom for your exact rate.",
+        options: ["Free", "Creator", "Team", "Custom"],
+      },
+      {
+        key: "COST_HEYGEN_USD_PER_MIN",
+        label: "HeyGen — USD per minute (Custom)",
+        desc: "Used only when the plan above is Custom. Cost per minute of generated avatar clip — set your plan's effective per-minute cost (monthly price ÷ included minutes).",
+        examples: "e.g. 0.30",
+      },
+    ],
+  },
 ];
 
 /** Groups that stay on /settings (Keys & Settings). */

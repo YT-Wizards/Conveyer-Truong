@@ -169,6 +169,28 @@ export const SETTING_KEYS = [
   "GDRIVE_CLIPS_LIBRARY_FOLDER_ID",
   // Master switch. Empty/"0" = disabled (don't upload). "1" = upload after every run.
   "GDRIVE_SYNC_ENABLED",
+
+  // ── Cost Monitoring rates (configurable; defaults are documented public list
+  //    prices in USD, converted to EUR with COST_USD_TO_EUR). Operator overrides
+  //    these in Settings with their actual plan rate. See lib/pricing.ts. ──
+  // USD→EUR FX used to convert provider list prices into the EUR shown on /costs.
+  "COST_USD_TO_EUR",
+  // ElevenLabs TTS billed per character. Default = Creator tier ($22 / 100k credits,
+  // multilingual_v2 = 1 credit/char ≈ $0.22 / 1000 chars).
+  "COST_ELEVENLABS_USD_PER_1K_CHARS",
+  // Gemini 2.5 Flash token rates (the planner/rerank/vision model). $/1M tokens.
+  "COST_GEMINI_IN_USD_PER_1M",
+  "COST_GEMINI_OUT_USD_PER_1M",
+  // kie.ai AI media. nano-banana = per generated image; Veo = per video-second.
+  "COST_KIE_IMAGE_USD",
+  "COST_KIE_VEO_USD_PER_SEC",
+  // HeyGen avatar render, per minute of generated clip.
+  "COST_HEYGEN_USD_PER_MIN",
+  // Subscription tier pickers (Variant B). Selecting a plan derives the per-unit
+  // rate automatically in pricing.ts; "Custom" falls back to the manual $ field
+  // above. Lets the operator pick their subscription instead of computing a rate.
+  "COST_ELEVENLABS_TIER",
+  "COST_HEYGEN_TIER",
 ] as const;
 
 /** Keys whose values are secrets and should be masked when sent to the UI. */
@@ -380,6 +402,20 @@ export const DEFAULTS: Record<SettingKey, string> = {
   GDRIVE_FINAL_VIDEOS_FOLDER_ID: "",
   GDRIVE_CLIPS_LIBRARY_FOLDER_ID: "",
   GDRIVE_SYNC_ENABLED: "",
+
+  // Cost Monitoring rates — documented public list prices (USD), operator-overridable.
+  COST_USD_TO_EUR: "0.92",
+  COST_ELEVENLABS_USD_PER_1K_CHARS: "0.22",
+  COST_GEMINI_IN_USD_PER_1M: "0.30",
+  COST_GEMINI_OUT_USD_PER_1M: "2.50",
+  COST_KIE_IMAGE_USD: "0.02",
+  COST_KIE_VEO_USD_PER_SEC: "0.40",
+  COST_HEYGEN_USD_PER_MIN: "0.30",
+  // ElevenLabs tier default = Creator → $0.22/1k (matches the manual default, so
+  // behavior is unchanged out of the box). HeyGen defaults to Custom = use the
+  // manual $/min field (HeyGen plan→minute rates vary; don't assert one silently).
+  COST_ELEVENLABS_TIER: "Creator",
+  COST_HEYGEN_TIER: "Custom",
 };
 
 /** Write defaults for any keys that aren't already in the DB. */

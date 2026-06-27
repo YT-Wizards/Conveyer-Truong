@@ -8,6 +8,7 @@ const NAV = [
   { href: "/avatars", fr: "Avatars", en: "Avatars" },
   { href: "/chaines", fr: "Chaînes", en: "Channels" },
   { href: "/jobs", fr: "Jobs", en: "Jobs" },
+  { href: "/costs", fr: "Coûts", en: "Costs" },
   { href: "/parametres", fr: "Paramètres", en: "Settings" },
 ];
 
