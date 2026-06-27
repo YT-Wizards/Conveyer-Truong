@@ -138,6 +138,9 @@ export const SETTING_KEYS = [
   "YT_CROP_RECOVERY",          // WI-11: 1 = when a RELEVANT clip is text-vetoed and segment-retry fails, crop out a lower/upper caption strip + zoom-to-fill and re-score (text gone → keep). 0 = off. Default 1.
   "YT_CROP_FRACTION",          // WI-11: fraction of frame height removed as the caption strip on a crop-recovery (0.10–0.40). Default 0.22.
   "YT_HEAD_VETO",              // R1: 1 = hard-veto a YouTube clip on ANY frame whose primary content is a THIRD-PARTY talking-head/presentation (-2 sentinel, like the text veto); carve-out keeps the named subject's own footage. 0 = off. Default 0.
+  "YT_SEPARATE_QUERY",         // #1: 1 = search YouTube with the planner's short title-optimized youtube_query (no suffix augmentation); per-frame scoring stays on the descriptive query. 0 = off (use visualQuery + augmentation). Default 0.
+  "YT_TITLE_RERANK",           // #2: 1 = before download, one Gemini call scores each candidate title on relevance × cleanliness; download order is reranked and the beat early-bails to stock when the best combined score is below YT_RERANK_FLOOR. 0 = off. Default 0.
+  "YT_RERANK_FLOOR",           // #2: early-bail threshold for the best combined (relevance·cleanliness/100, 0-100) title score — below this the whole YouTube pool is treated as hopeless → straight to stock/AI. Default 45.
   "AI_IMAGE_STYLE",            // default style suffix for AI image/video prompts (channel can override)
 
   // ── Reliability / scaling ─────────────────────────────────────────
@@ -353,6 +356,9 @@ export const DEFAULTS: Record<SettingKey, string> = {
   YT_CROP_RECOVERY: "1",
   YT_CROP_FRACTION: "0.22",
   YT_HEAD_VETO: "0",
+  YT_SEPARATE_QUERY: "0",
+  YT_TITLE_RERANK: "0",
+  YT_RERANK_FLOOR: "45",
   AI_IMAGE_STYLE: "cinematic, photo realistic, natural lighting, documentary",
 
   // Reliability / scaling

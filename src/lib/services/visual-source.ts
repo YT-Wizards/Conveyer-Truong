@@ -509,7 +509,9 @@ async function searchYouTube(
   query: string,
   beatDurSec: number,
   usedIds: Set<string>,
-  archival = false
+  archival = false,
+  queryType?: "entity" | "generic" | "abstract",
+  noAugment = false
 ): Promise<YtCandidate[]> {
   const bin = await ensureYtDlp(runId);
   if (!bin) return [];
@@ -522,12 +524,21 @@ async function searchYouTube(
   // WI-10: contemporary beats augment with a b-roll hint (gated by YT_BROLL_SHAPING) to pull
   // caption-free cinematic footage instead of explainer/news clips. Both share the 2.6c
   // BARE-query fallback when the augmented form returns nothing (over-constrain guard).
+  // Generic-only gate: the "cinematic b roll" hint helps GENERIC contemporary footage but HARMS
+  // entity-heavy queries (e.g. "Parker shotgun close-up" pulled camera/filmmaking tutorials full
+  // of text + talking heads). So it now fires ONLY for queryType==="generic"; entity / abstract /
+  // undefined contemporary beats search the bare query. Archival branch unchanged.
+  // #1: when the planner supplied a dedicated youtube_query (YT_SEPARATE_QUERY), it is ALREADY a
+  // short title-optimized retrieval query → noAugment skips ALL suffix injection (no "cinematic
+  // b roll" / "archival footage"), so a good query can't be re-poisoned by magnet tokens.
   const brollShaping = getSetting("YT_BROLL_SHAPING") === "1";
-  const augmented = archival
-    ? `${query} archival footage`
-    : brollShaping
-      ? `${query} cinematic b roll`
-      : query;
+  const augmented = noAugment
+    ? query
+    : archival
+      ? `${query} archival footage`
+      : brollShaping && queryType === "generic"
+        ? `${query} cinematic b roll`
+        : query;
   const searchN = 15; // WI-10: deeper pool (was 12) — feeds the deep candidate sweep
   const tries = augmented === query ? [query] : [augmented, query]; // 2.6c bare-query fallback
   let candidates: YtCandidate[] = [];
@@ -1376,6 +1387,74 @@ function nextSegmentStart(dur: number, need: number, tried: number[]): number | 
 }
 
 /**
+ * #2 — title-rerank BEFORE download. One cheap Gemini text call (titles/channels/durations only,
+ * NO images, NO downloads) scores each candidate on TWO explicit axes:
+ *   relevance   = how well the video's likely CONTENT matches the wanted visual subject;
+ *   cleanliness = probability it is CLEAN depictive B-roll (raw/ambient/stock/establishing footage),
+ *                 NOT a vlog / "I tried" / eating-challenge / reaction / review / tutorial / news /
+ *                 listicle — those are semantically relevant but structurally caption/talking-head heavy.
+ * Combined = relevance·cleanliness/100 (multiplicative → BOTH must be high; a relevant-but-vlog clip
+ * scores low). Returns the candidates reordered by combined-desc plus the best combined score (for the
+ * caller's early-bail). FAIL-OPEN: no key / error / bad parse → null (caller keeps original order, no bail).
+ */
+async function rerankByTitle(
+  runId: string,
+  beat: Beat,
+  sceneQuery: string,
+  videoContext: string | undefined,
+  candidates: YtCandidate[],
+): Promise<{ ordered: YtCandidate[]; topScore: number } | null> {
+  const apiKey = getSetting("GOOGLE_API_KEY");
+  if (!apiKey || candidates.length === 0) return null;
+  const list = candidates
+    .map((c, i) => `[${i}] channel="${(c.channel ?? "?").slice(0, 40)}" | title="${(c.title ?? "?").slice(0, 90)}" | ${c.duration ?? "?"}s`)
+    .join("\n");
+  const instr =
+    `You are ranking YouTube search results to pick CLEAN B-ROLL for ONE documentary scene. Judge ONLY from each candidate's channel + title + duration.\n` +
+    `OVERALL VIDEO TOPIC: "${(videoContext || beat.text).slice(0, 300)}"\n` +
+    `THIS SCENE (narration): "${beat.text.slice(0, 200)}"\nWANTED VISUAL: "${sceneQuery}"\n\n` +
+    `For EACH candidate score TWO axes 0-100:\n` +
+    `- "relevance": how well the video's likely CONTENT matches the wanted visual subject/scene.\n` +
+    `- "cleanliness": probability it is CLEAN depictive B-roll — raw/ambient/stock/establishing/walking-tour/railfan footage OF the subject with NO burned-in captions/subtitles, NO on-screen presenter or talking head, NO reaction/commentary, NO listicle/ranking graphics, NO news chyrons. ` +
+    `Score LOW (a relevant subject does NOT save it) for vlog / "I tried" / "eating" / "X for 24 hours" / review / reaction / tutorial / how-to / news / podcast / commentary formats — these carry on-screen text and talking heads. Score HIGH for pure-footage / ambient / establishing-shot channels.\n` +
+    `Candidates:\n${list}\n\n` +
+    `Return STRICTLY JSON [{"i":<int>,"relevance":<int>,"cleanliness":<int>}]. No markdown.`;
+  try {
+    const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL") || "gemini-2.5-flash";
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: instr }] }],
+        generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 2000, thinkingConfig: { thinkingBudget: 0 } },
+      }),
+    });
+    if (!r.ok) throw new Error(`Gemini ${r.status}`);
+    const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+    const arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as { i: number; relevance: number; cleanliness: number }[];
+    // Combined = relevance·cleanliness/100. Candidates the model didn't score keep combined 0 (sink to tail).
+    const scoreById = new Map<number, number>();
+    for (const x of arr) {
+      const idx = Number(x.i);
+      const rel = Math.max(0, Math.min(100, Number(x.relevance)));
+      const clean = Math.max(0, Math.min(100, Number(x.cleanliness)));
+      if (Number.isFinite(idx) && Number.isFinite(rel) && Number.isFinite(clean)) scoreById.set(idx, (rel * clean) / 100);
+    }
+    if (scoreById.size === 0) return null; // nothing parsed → fail-open
+    const ordered = candidates
+      .map((c, i) => ({ c, i, s: scoreById.get(i) ?? 0 }))
+      .sort((a, b) => b.s - a.s);
+    const topScore = ordered.length ? ordered[0].s : 0;
+    log(runId, "debug", `Beat ${beat.index}: title-rerank top=${Math.round(topScore)} order=[${ordered.slice(0, 5).map((o) => `${o.i}:${Math.round(o.s)}`).join(" ")}${ordered.length > 5 ? " …" : ""}]`, { stage: "visual" });
+    return { ordered: ordered.map((o) => o.c), topScore };
+  } catch (e) {
+    log(runId, "debug", `Beat ${beat.index}: title-rerank failed (${(e as Error).message.slice(0, 80)}) — keeping original order`, { stage: "visual" });
+    return null;
+  }
+}
+
+/**
  * Opt-in YouTube clip fallback (yt-dlp). Downloads a beat-length segment, scores
  * one of its frames with the same vision pass (relevance to the scene + overall
  * topic, and rejecting on-screen text per the fair-use "no text" rule), and uses
@@ -1413,13 +1492,38 @@ async function youtubeScoredFallback(
     return { path: outPath, kind: "video", provider: "youtube", attribution };
   };
 
+  // #1 — separate YouTube retrieval query. When YT_SEPARATE_QUERY=1 and the planner supplied a
+  // short title-optimized youtube_query, SEARCH + DOWNLOAD (chapter-match) use it, with NO suffix
+  // augmentation. The descriptive `query` is still used for per-frame vision SCORING (relevance is
+  // verified strictly). Missing youtube_query / flag off → ytQuery=query (today's behavior).
+  const useSeparate = getSetting("YT_SEPARATE_QUERY") === "1" && !!beat.youtubeQuery;
+  const ytQuery = useSeparate ? (beat.youtubeQuery as string) : query;
+  if (useSeparate) log(runId, "debug", `Beat ${beat.index}: YouTube separate query "${ytQuery}" (scoring stays on "${query}")`, { stage: "visual" });
+
   // WI-8 — search + rank ONCE per beat; the best-of-N loop downloads candidates from this
   // ranking instead of re-running ytsearch each attempt (closes F1). usedIds-dedup still
   // yields a unique set, but now from ONE stable ranking (no per-search reshuffle).
-  const ranked = await searchYouTube(runId, query, beatDurSec, usedIds, beat.footageKind === "archival");
+  const ranked = await searchYouTube(runId, ytQuery, beatDurSec, usedIds, beat.footageKind === "archival", beat.queryType, useSeparate);
   if (ranked.length === 0) {
     log(runId, "debug", `Beat ${beat.index}: YouTube search returned no usable candidates — falling back to stock/AI`, { stage: "visual" });
     return null;
+  }
+
+  // #2 — title-rerank BEFORE download (YT_TITLE_RERANK). Reorder the pool toward clean depictive
+  // footage (relevance × cleanliness) and EARLY-BAIL to stock/AI when even the best candidate's
+  // combined title score is below YT_RERANK_FLOOR — i.e. a uniformly vlog/listicle/news pool that
+  // would only waste downloads. Fail-open: rerank returns null → keep the original order, no bail.
+  let pool = ranked;
+  if (getSetting("YT_TITLE_RERANK") === "1") {
+    const rr = await rerankByTitle(runId, beat, query, videoContext, ranked);
+    if (rr) {
+      pool = rr.ordered;
+      const floor = Math.max(0, Math.min(100, Number(getSetting("YT_RERANK_FLOOR") || "45")));
+      if (rr.topScore < floor) {
+        log(runId, "info", `Beat ${beat.index}: title-rerank best ${Math.round(rr.topScore)} < floor ${floor} — pool is caption/vlog-heavy, skipping YouTube downloads → stock/AI`, { stage: "visual" });
+        return null;
+      }
+    }
   }
 
   // best-of-N accumulator — highest-clipScore acceptable candidate held on disk so far.
@@ -1435,7 +1539,7 @@ async function youtubeScoredFallback(
   // Walk the ranking; SCORE up to maxCandidates downloaded clips. A candidate that fails
   // to download just advances to the next ranked one (no scoring slot consumed).
   let scoredCount = 0;
-  for (const candidate of ranked) {
+  for (const candidate of pool) {
     if (scoredCount >= maxCandidates) break;
     // WI-12 — dedup race: the ranked list is frozen at search time (WI-8), so a concurrently
     // running beat may have claimed this id AFTER our search. Re-check + claim NOW, synchronously
@@ -1445,7 +1549,7 @@ async function youtubeScoredFallback(
     usedIds.add(ytKey);
     let res: VisualResult | null = null;
     try {
-      res = await downloadYouTube(runId, candidate, query, beatDurSec, tmpClip, usedIds);
+      res = await downloadYouTube(runId, candidate, ytQuery, beatDurSec, tmpClip, usedIds);
     } catch (e) {
       log(runId, "debug", `Beat ${beat.index}: youtube fetch failed (${(e as Error).message.slice(0, 100)})`, { stage: "visual" });
       break; // systemic yt-dlp failure → stop; use the best held so far (if any)
@@ -1563,7 +1667,7 @@ async function youtubeScoredFallback(
           log(runId, "info", `Beat ${beat.index}: YouTube candidate ${attempt}/${maxCandidates} text-veto on relevant clip — segment-retry window ${win}/${segRetries} @ ${nextStart}s`, { stage: "visual" });
           try { fs.unlinkSync(tmpClip); } catch {}
           try {
-            res = await downloadYouTube(runId, candidate, query, beatDurSec, tmpClip, usedIds, nextStart);
+            res = await downloadYouTube(runId, candidate, ytQuery, beatDurSec, tmpClip, usedIds, nextStart);
           } catch (e) {
             log(runId, "debug", `Beat ${beat.index}: youtube segment-retry fetch failed (${(e as Error).message.slice(0, 100)})`, { stage: "visual" });
             res = null;
