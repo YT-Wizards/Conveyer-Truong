@@ -377,10 +377,10 @@ export const DEFAULTS: Record<SettingKey, string> = {
   YT_BROLL_SHAPING: "1",
   YT_CROP_RECOVERY: "1",
   YT_CROP_FRACTION: "0.22",
-  YT_HEAD_VETO: "0",
-  YT_SEPARATE_QUERY: "0",
-  YT_TITLE_RERANK: "0",
-  YT_RERANK_FLOOR: "45",
+  YT_HEAD_VETO: "1",
+  YT_SEPARATE_QUERY: "1",
+  YT_TITLE_RERANK: "1",
+  YT_RERANK_FLOOR: "58",
   AI_IMAGE_STYLE: "cinematic, photo realistic, natural lighting, documentary",
 
   // Reliability / scaling
@@ -431,6 +431,40 @@ export function seedDefaults() {
   clearStaleAvatarBackground();
   bumpStaleRegenAttempts();
   migrateStaleSceneSplitModel();
+  enableYoutubeDefaultOnce();
+}
+
+/**
+ * One-time migration: YouTube became an on-by-default footage source, but updates
+ * never overwrite already-seeded rows, so existing DBs (anyone who ran an older
+ * build) stayed with YouTube OFF. Force the YouTube flags ON exactly once so a
+ * pulled/zipped project "just works" without manually ticking the toggle. Runs
+ * once (guarded by a marker), so a user who later turns YouTube off stays off.
+ */
+function enableYoutubeDefaultOnce() {
+  const flag = getStmt.get("_migration_youtube_default_on") as { value: string } | undefined;
+  if (flag?.value === "1") return;
+
+  // Add "youtube" to the CSV if a row exists but lacks it (fresh DBs already
+  // include it from DEFAULTS). Preserve the user's other ticked sources.
+  const fs = getStmt.get("FOOTAGE_SOURCES") as { value: string } | undefined;
+  if (fs) {
+    const list = fs.value.split(/[,\n;]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (!list.includes("youtube")) upsertStmt.run("FOOTAGE_SOURCES", ["youtube", ...list].join(","));
+  }
+  // Open the yt-dlp gate + YouTube-first routing (matches the shipped defaults).
+  upsertStmt.run("YT_DLP_ENABLED", "1");
+  upsertStmt.run("YT_ROUTING", "1");
+  upsertStmt.run("YT_PREFER", "1");
+  // Quality flags tuned + validated on our runs — without these YouTube returns
+  // the old noisy pool (talking-head creators, captioned clips). Force them on so
+  // a fresh recipient gets the clean YouTube, not the raw one.
+  upsertStmt.run("YT_HEAD_VETO", "1"); // hard-veto third-party talking heads (R1)
+  upsertStmt.run("YT_SEPARATE_QUERY", "1"); // dedicated short youtube_query (#1)
+  upsertStmt.run("YT_TITLE_RERANK", "1"); // relevance×cleanliness title rerank (#2)
+  upsertStmt.run("YT_RERANK_FLOOR", "58"); // early-bail threshold for caption/vlog pools
+
+  upsertStmt.run("_migration_youtube_default_on", "1");
 }
 
 /**
