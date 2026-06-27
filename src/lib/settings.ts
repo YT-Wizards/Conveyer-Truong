@@ -111,7 +111,7 @@ export const SETTING_KEYS = [
   "AVATAR_BACKGROUND",         // HeyGen avatar background color (hex) + placeholder color
   "VISUAL_CONCURRENCY",        // parallel b-roll fetch/gen jobs (default 3)
   "AVATAR_CONCURRENCY",        // parallel HeyGen avatar-clip jobs (default 2)
-  "YT_DLP_ENABLED",            // "1" to allow the yt-dlp YouTube source (OFF by default — copyright risk)
+  "YT_DLP_ENABLED",            // "1" to allow the yt-dlp YouTube source (ON by default; note copyright/ToS risk)
   "YT_DLP_PATH",               // path to yt-dlp(.exe) if not on PATH
   "YT_DLP_CC_ONLY",            // DEPRECATED — CC gating removed; retained for backward compat but no longer read. Default "0".
 
@@ -339,7 +339,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   AVATAR_SYNC_OFFSET_MS: "0",
   REAL_RATIO_PERCENT: "50",
   VISUAL_MODE: "mix",
-  FOOTAGE_SOURCES: "pexels,pixabay,openverse,wikimedia,archive,web",
+  FOOTAGE_SOURCES: "youtube,pexels,pixabay,openverse,wikimedia,archive,web",
   REAL_MATCH_THRESHOLD: "85",
   AI_MATCH_THRESHOLD: "75",
   VISION_MATCH_MODEL: "",
@@ -351,7 +351,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   AVATAR_BACKGROUND: "",
   VISUAL_CONCURRENCY: "3",
   AVATAR_CONCURRENCY: "2",
-  YT_DLP_ENABLED: "",
+  YT_DLP_ENABLED: "1",
   YT_DLP_PATH: "",
   YT_DLP_CC_ONLY: "0",
 
@@ -363,10 +363,10 @@ export const DEFAULTS: Record<SettingKey, string> = {
   KIE_AI_MEDIA: "image",
   SMART_ASSIGN: "0",
   PLAN_QUERY_TRIM: "1",
-  YT_ROUTING: "0",
+  YT_ROUTING: "1",
   YT_DEBUG: "0",
   YT_SEGMENT: "0",
-  YT_PREFER: "0",
+  YT_PREFER: "1",
   YT_MATCH_THRESHOLD: "72",
   YT_CANDIDATES: "6",
   YT_CLIP_THRESHOLD: "64",
