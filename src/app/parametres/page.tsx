@@ -39,10 +39,10 @@ export default function ParametresPage() {
     { id: "openverse", label: "Openverse" },
     { id: "wikimedia", label: "Wikimedia" },
     { id: "archive", label: "Archive.org" },
-    // Web (Google CSE) and YouTube aren't ready for clients yet — shown as
-    // disabled "in development" options that can't be selected.
+    // Web (Google CSE) isn't client-ready yet (needs a Google CSE key + cx, and
+    // is images-only) — kept disabled "in development". YouTube is live below.
     { id: "web", label: "Web (Google)", disabled: true },
-    { id: "youtube", label: "YouTube (clips)", disabled: true },
+    { id: "youtube", label: "YouTube (clips)" },
   ];
   const footageList = (): string[] => {
     const raw = val("FOOTAGE_SOURCES") || "pexels,pixabay,openverse,wikimedia";
@@ -56,12 +56,11 @@ export default function ParametresPage() {
   const toggleFootage = (id: string) => {
     if (ALL_FOOTAGE.find((f) => f.id === id)?.disabled) return; // in-development sources can't be selected
     const list = footageList();
-    if (list.includes(id)) {
-      const next = list.filter((x) => x !== id);
-      if (next.length > 0) writeFootage(next); // never disable all
-    } else {
-      writeFootage([...list, id]);
-    }
+    const next = list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+    if (next.length > 0) writeFootage(next); // never disable all
+    // YouTube ALSO needs the yt-dlp gate (YT_DLP_ENABLED) — flip it here so ticking
+    // the box actually turns the source on (otherwise it's listed but never runs).
+    if (id === "youtube") set("YT_DLP_ENABLED", next.includes("youtube") ? "1" : "0");
   };
 
   async function save() {
