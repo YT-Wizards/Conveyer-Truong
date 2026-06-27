@@ -410,10 +410,13 @@ export const DEFAULTS: Record<SettingKey, string> = {
   COST_GEMINI_OUT_USD_PER_1M: "2.50",
   COST_KIE_IMAGE_USD: "0.02",
   COST_KIE_VEO_USD_PER_SEC: "0.40",
-  COST_HEYGEN_USD_PER_MIN: "0.30",
+  // HeyGen default = $1.50/min — a typical Creator-tier subscription estimate
+  // (the API/enterprise rate is lower, ~$0.30, but most accounts pay more). Only
+  // applies on avatar beats; overridable per plan in Advanced settings.
+  COST_HEYGEN_USD_PER_MIN: "1.50",
   // ElevenLabs tier default = Creator → $0.22/1k (matches the manual default, so
   // behavior is unchanged out of the box). HeyGen defaults to Custom = use the
-  // manual $/min field (HeyGen plan→minute rates vary; don't assert one silently).
+  // manual $/min field above ($1.50 estimate).
   COST_ELEVENLABS_TIER: "Creator",
   COST_HEYGEN_TIER: "Custom",
 };

@@ -546,8 +546,8 @@ export const ALL_GROUPS: Group[] = [
       {
         key: "COST_HEYGEN_USD_PER_MIN",
         label: "HeyGen — USD per minute (Custom)",
-        desc: "Used only when the plan above is Custom. Cost per minute of generated avatar clip — set your plan's effective per-minute cost (monthly price ÷ included minutes).",
-        examples: "e.g. 0.30",
+        desc: "Used only when the plan above is Custom. Cost per minute of generated avatar clip — set your plan's effective per-minute cost (monthly price ÷ included minutes). Default 1.50 is a typical Creator-tier estimate.",
+        examples: "Creator ≈ 1.50–1.90 · Team ≈ 3.00 · API/enterprise ≈ 0.30",
       },
     ],
   },
