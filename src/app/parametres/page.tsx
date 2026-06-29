@@ -155,6 +155,7 @@ export default function ParametresPage() {
               <label className="label">{tr("Fournisseur de voix", "Voice provider")}</label>
               <select className="input" value={val("VOICEOVER_PROVIDER") || "elevenlabs"} onChange={(e) => set("VOICEOVER_PROVIDER", e.target.value)}>
                 <option value="elevenlabs">ElevenLabs (direct)</option>
+                <option value="genaipro">GenAIPro</option>
                 <option value="69labs">69labs (ElevenLabs / EdgeTTS / clone)</option>
                 <option value="heygen">HeyGen</option>
                 <option value="minimax">MiniMax</option>
@@ -162,10 +163,16 @@ export default function ParametresPage() {
             </div>
             {field(tr("Groq — clé API (timing si voix ≠ ElevenLabs)", "Groq — API key (timing when voice ≠ ElevenLabs)"), "GROQ_API_KEY")}
           </div>
+          {val("VOICEOVER_PROVIDER") === "genaipro" && (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+              {field(tr("GenAIPro — clé API", "GenAIPro — API key"), "GENAIPRO_API_KEY")}
+              {field(tr("GenAIPro — voice_id (narration)", "GenAIPro — voice_id (narration)"), "GENAIPRO_VOICE_ID")}
+            </div>
+          )}
           <div className="faint" style={{ fontSize: 12 }}>
             {tr(
-              "ElevenLabs (direct) donne le minutage des mots nativement. Pour 69labs / HeyGen / MiniMax, le minutage vient de Groq Whisper (clé gratuite) — sinon réparti proportionnellement. Configure la voix de ces fournisseurs dans Réglages complets.",
-              "Direct ElevenLabs gives native word timing. For 69labs / HeyGen / MiniMax, timing comes from Groq Whisper (free key) — otherwise spread proportionally. Configure those providers' voice in full settings."
+              "ElevenLabs (direct) donne le minutage des mots nativement. Pour GenAIPro / 69labs / HeyGen / MiniMax, le minutage vient de Groq Whisper (clé gratuite) — sinon réparti proportionnellement. Configure la voix de ces fournisseurs dans Réglages complets.",
+              "Direct ElevenLabs gives native word timing. For GenAIPro / 69labs / HeyGen / MiniMax, timing comes from Groq Whisper (free key) — otherwise spread proportionally. Configure those providers' voice in full settings."
             )}
           </div>
           {field(tr("Google Gemini — clé API (requêtes visuelles)", "Google Gemini — API key (visual queries)"), "GOOGLE_API_KEY")}

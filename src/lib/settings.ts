@@ -89,9 +89,12 @@ export const SETTING_KEYS = [
   "STOCK_FOOTAGE_MIN_DURATION",// seconds — skip stock stingers shorter than this
 
   // ── Avatar documentary mode ───────────────────────────────────────
-  "VOICEOVER_PROVIDER",        // elevenlabs (direct, word-timestamps) | 69labs | heygen | minimax
+  "VOICEOVER_PROVIDER",        // elevenlabs (direct, word-timestamps) | genaipro | 69labs | heygen | minimax
   "ELEVENLABS_VOICE_ID",       // ElevenLabs narration voice_id (the script voiceover)
   "ELEVENLABS_MODEL",          // eleven_multilingual_v2 (default) | eleven_flash_v2_5
+  "GENAIPRO_API_KEY",          // GenAIPro Labs (ElevenLabs reseller) API key — async TTS task API
+  "GENAIPRO_VOICE_ID",         // GenAIPro narration voice_id (from GET /labs/voices)
+  "GENAIPRO_MODEL",            // ElevenLabs model name: eleven_multilingual_v2 (default) | eleven_turbo_v2_5 | eleven_flash_v2_5 | eleven_v3
   "SECONDS_PER_VISUAL",        // seconds each image/clip stays on screen (default 4.5)
   "BEAT_MIN_SEC",              // shortest beat/scene (s): sentence ends earlier than this merge into the next beat (default 3)
   "BEAT_MAX_SEC",              // hard cap on a beat/scene (s): mid-sentence cut only here (default 10)
@@ -332,6 +335,9 @@ export const DEFAULTS: Record<SettingKey, string> = {
   VOICEOVER_PROVIDER: "elevenlabs",
   ELEVENLABS_VOICE_ID: "",
   ELEVENLABS_MODEL: "eleven_multilingual_v2",
+  GENAIPRO_API_KEY: "",
+  GENAIPRO_VOICE_ID: "",
+  GENAIPRO_MODEL: "eleven_multilingual_v2",
   SECONDS_PER_VISUAL: "4.5",
   BEAT_MIN_SEC: "3",
   BEAT_MAX_SEC: "10",

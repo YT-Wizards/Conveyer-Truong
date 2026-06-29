@@ -36,6 +36,8 @@ async function dispatchTts(
     await openaiTts(text, outPath);
   } else if (provider === "minimax") {
     await minimaxTts(runId, text, outPath, options.voiceOverride);
+  } else if (provider === "genaipro") {
+    await genaiproTts(runId, text, outPath, options.voiceOverride);
   } else {
     throw new Error(`Unknown TTS provider: ${provider}`);
   }
@@ -523,6 +525,137 @@ async function minimaxTts(
   log(runId, "debug", `MiniMax TTS (${buf.length} bytes, voice=${voiceId.slice(0, 16)}…)`, {
     stage: "tts",
   });
+}
+
+/**
+ * GenAIPro Labs TTS — an ElevenLabs reseller exposed through an ASYNC task API.
+ *
+ * Flow mirrors the 69labs create→poll→download shape, but against GenAIPro's own
+ * base URL + bearer auth (the labs69 client is hardwired to 69labs, so this is
+ * self-contained here):
+ *   1. POST /labs/task           → { task_id }
+ *   2. GET  /labs/task/{task_id} → poll until status === "completed"; `result`
+ *                                  is an HTTPS mp3 URL
+ *   3. download that URL to outPath
+ *
+ * `model_id` values are ElevenLabs model names (eleven_multilingual_v2, etc.).
+ * Voice tuning reuses the shared TTS_* settings (speed/style/similarity/
+ * stability/speaker-boost) — same knobs the 69labs ElevenLabs path uses — so no
+ * GenAIPro-specific tuning UI is needed. No word timestamps are returned here;
+ * the voiceover lane recovers them via Groq Whisper / proportional split.
+ *
+ * voiceOverride: per-channel voice_id from the channel profile (wins over the
+ * global GENAIPRO_VOICE_ID setting).
+ */
+async function genaiproTts(
+  runId: string,
+  text: string,
+  outPath: string,
+  voiceOverride?: string | null
+) {
+  const apiKey = getSetting("GENAIPRO_API_KEY");
+  if (!apiKey) throw new Error("GENAIPRO_API_KEY is not set — paste it in /settings");
+  const voiceId =
+    voiceOverride && voiceOverride.trim().length > 0
+      ? voiceOverride.trim()
+      : getSetting("GENAIPRO_VOICE_ID");
+  if (!voiceId)
+    throw new Error(
+      "No GenAIPro voice_id available — set GENAIPRO_VOICE_ID in /settings, or add a voice_id to the channel profile in /prompts"
+    );
+  const modelId = getSetting("GENAIPRO_MODEL") || "eleven_multilingual_v2";
+
+  const BASE = "https://genaipro.io/api/v1";
+  const authHeaders = {
+    Authorization: `Bearer ${apiKey}`,
+    "Content-Type": "application/json",
+  };
+
+  // Build the request body. Voice tuning reuses the shared TTS_* settings (the
+  // same fine-tuning the ElevenLabs paths read), each only sent when set.
+  // `speed` is MANDATORY for GenAIPro and must be in 0.7–1.2 — the API rejects a
+  // missing/out-of-range value ("Speed must be between 0.7 and 1.2"), so we
+  // always send one, defaulting to a neutral 1.0 when TTS_SPEED is unset.
+  const body: Record<string, unknown> = { input: text, voice_id: voiceId, model_id: modelId };
+  body.speed = clamp(parseFloatOr(getSetting("TTS_SPEED"), 1.0), 0.7, 1.2);
+  const style = parseFloatOr(getSetting("TTS_STYLE"), NaN);
+  if (!Number.isNaN(style)) body.style = clamp(style, 0, 1);
+  const similarity = parseFloatOr(getSetting("TTS_SIMILARITY_BOOST"), NaN);
+  if (!Number.isNaN(similarity)) body.similarity = clamp(similarity, 0, 1);
+  const stability = parseFloatOr(getSetting("TTS_STABILITY"), NaN);
+  if (!Number.isNaN(stability)) body.stability = clamp(stability, 0, 1);
+  const speakerBoost = getSetting("TTS_USE_SPEAKER_BOOST");
+  if (speakerBoost === "1") body.use_speaker_boost = true;
+  else if (speakerBoost === "0") body.use_speaker_boost = false;
+
+  // 1) Create the task.
+  const createResp = await fetch(`${BASE}/labs/task`, {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify(body),
+  });
+  if (!createResp.ok) {
+    throw new Error(`GenAIPro create ${createResp.status}: ${(await createResp.text()).slice(0, 300)}`);
+  }
+  const created = (await createResp.json()) as {
+    task_id?: string;
+    id?: string;
+    data?: { task_id?: string; id?: string };
+  };
+  const taskId = created.task_id ?? created.id ?? created.data?.task_id ?? created.data?.id;
+  if (!taskId) {
+    throw new Error(`GenAIPro create returned no task_id. Payload: ${JSON.stringify(created).slice(0, 300)}`);
+  }
+  log(runId, "debug", `GenAIPro TTS task ${String(taskId).slice(0, 8)}… (${modelId}/${voiceId.slice(0, 8)}…)`, {
+    stage: "tts",
+  });
+
+  // 2) Poll until completed. 8-min ceiling matches the 69labs poller.
+  const POLL_INTERVAL_MS = 2500;
+  const POLL_MAX_MS = 8 * 60 * 1000;
+  const start = Date.now();
+  let audioUrl: string | undefined;
+  while (true) {
+    await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
+    const pollResp = await fetch(`${BASE}/labs/task/${encodeURIComponent(String(taskId))}`, {
+      headers: authHeaders,
+    });
+    if (!pollResp.ok) {
+      if (pollResp.status === 429) continue; // transient — keep polling
+      throw new Error(`GenAIPro poll ${pollResp.status}: ${(await pollResp.text()).slice(0, 200)}`);
+    }
+    const j = (await pollResp.json()) as {
+      status?: string;
+      result?: string;
+      url?: string;
+      error?: string;
+      message?: string;
+      data?: { status?: string; result?: string; url?: string };
+    };
+    const status = (j.status ?? j.data?.status ?? "").toLowerCase();
+    if (status === "completed" || status === "success" || status === "done") {
+      audioUrl = j.result ?? j.url ?? j.data?.result ?? j.data?.url;
+      if (!audioUrl) {
+        throw new Error(`GenAIPro task completed but returned no audio URL. Payload: ${JSON.stringify(j).slice(0, 300)}`);
+      }
+      break;
+    }
+    if (status === "failed" || status === "error" || status === "cancelled") {
+      throw new Error(`GenAIPro task ${taskId} ${status}${j.error || j.message ? `: ${j.error ?? j.message}` : ""}`);
+    }
+    if (Date.now() - start > POLL_MAX_MS) {
+      throw new Error(`GenAIPro task ${taskId} exceeded ${POLL_MAX_MS / 1000}s polling timeout`);
+    }
+  }
+
+  // 3) Download the finished mp3.
+  const audioResp = await fetch(audioUrl, { redirect: "follow" });
+  if (!audioResp.ok) {
+    throw new Error(`GenAIPro download failed: ${audioResp.status} ${audioResp.statusText}`);
+  }
+  const buf = Buffer.from(await audioResp.arrayBuffer());
+  fs.writeFileSync(outPath, buf);
+  log(runId, "debug", `GenAIPro TTS (${buf.length} bytes, voice=${voiceId.slice(0, 8)}…)`, { stage: "tts" });
 }
 
 async function openaiTts(text: string, outPath: string) {

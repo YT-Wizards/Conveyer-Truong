@@ -227,9 +227,9 @@ export const ALL_GROUPS: Group[] = [
     fields: [
       {
         key: "TTS_PROVIDER",
-        desc: "Which TTS service generates the voiceover. `heygen` is the default for Conveyer Grok (uses HEYGEN_API_KEY + HEYGEN_VOICE_ID). `69labs` routes through the 69labs gateway. `elevenlabs` uses the ElevenLabs API directly. `openai` uses gpt-4o-mini-tts. `minimax` uses MiniMax T2A v2 (cheap, high-quality, supports voice cloning).",
-        examples: "heygen  /  69labs  /  elevenlabs  /  openai  /  minimax",
-        options: ["heygen", "69labs", "elevenlabs", "openai", "minimax"],
+        desc: "Which TTS service generates the voiceover. `heygen` is the default for Conveyer Grok (uses HEYGEN_API_KEY + HEYGEN_VOICE_ID). `69labs` routes through the 69labs gateway. `elevenlabs` uses the ElevenLabs API directly. `genaipro` uses GenAIPro Labs (an ElevenLabs reseller, async task API). `openai` uses gpt-4o-mini-tts. `minimax` uses MiniMax T2A v2 (cheap, high-quality, supports voice cloning).",
+        examples: "heygen  /  69labs  /  elevenlabs  /  genaipro  /  openai  /  minimax",
+        options: ["heygen", "69labs", "elevenlabs", "genaipro", "openai", "minimax"],
       },
       {
         key: "TTS_MODE",
@@ -277,6 +277,22 @@ export const ALL_GROUPS: Group[] = [
         key: "GROQ_API_KEY",
         desc: "Groq Whisper API key — required when TTS_MODE = single-shot. Used to word-align scene boundaries inside the one-shot voiceover so visuals can be cut to match. Cheapest Whisper option (~$0.11/h audio, ~$0.006 per 3-min video). Get one free at console.groq.com/keys.",
         examples: "gsk_XXXXXXXXXXXXXXXXXXXXXXXX…",
+      },
+      {
+        key: "GENAIPRO_API_KEY",
+        desc: "GenAIPro Labs API key. Required when VOICEOVER_PROVIDER = genaipro (avatar documentary mode). GenAIPro is an ElevenLabs reseller exposed through an async task API; word timing is recovered via Groq Whisper (set GROQ_API_KEY) or a proportional fallback.",
+        examples: "Bearer token from the GenAIPro dashboard",
+      },
+      {
+        key: "GENAIPRO_VOICE_ID",
+        desc: "GenAIPro narration voice_id (from the GenAIPro voice library / GET /labs/voices). A channel profile's voice_id overrides this per channel.",
+        examples: "21m00Tcm4TlvDq8ikWAM",
+      },
+      {
+        key: "GENAIPRO_MODEL",
+        desc: "GenAIPro model_id — an ElevenLabs model name. `eleven_multilingual_v2` (quality, default) / `eleven_turbo_v2_5` / `eleven_flash_v2_5` (faster) / `eleven_v3`.",
+        examples: "eleven_multilingual_v2  /  eleven_turbo_v2_5  /  eleven_flash_v2_5  /  eleven_v3",
+        options: ["eleven_multilingual_v2", "eleven_turbo_v2_5", "eleven_flash_v2_5", "eleven_v3"],
       },
     ],
   },
