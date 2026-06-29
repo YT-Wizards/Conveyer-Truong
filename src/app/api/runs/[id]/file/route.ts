@@ -5,7 +5,16 @@ import db from "@/lib/db";
 import { ensureInit } from "@/lib/init";
 import { getRunDir } from "@/lib/run-paths";
 
-const getRun = db.prepare("SELECT id FROM runs WHERE id = ?");
+const getRun = db.prepare("SELECT id, title, folder_name FROM runs WHERE id = ?");
+
+/** Turn a run title into a safe download filename base (strip illegal chars). */
+function safeFileBase(name: string): string {
+  return name
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, "") // chars illegal on Windows/macOS
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+}
 
 /**
  * Serves any file from a run folder.
@@ -19,7 +28,8 @@ const getRun = db.prepare("SELECT id FROM runs WHERE id = ?");
 export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
   ensureInit();
   const { id } = await ctx.params;
-  if (!getRun.get(id)) return NextResponse.json({ error: "run not found" }, { status: 404 });
+  const run = getRun.get(id) as { id: string; title: string | null; folder_name: string | null } | undefined;
+  if (!run) return NextResponse.json({ error: "run not found" }, { status: 404 });
 
   const url = new URL(req.url);
   const rel = url.searchParams.get("p") ?? "final.mp4";
@@ -50,7 +60,20 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     "Cache-Control": "private, max-age=0",
   };
   if (download) {
-    baseHeaders["Content-Disposition"] = `attachment; filename="${path.basename(target)}"`;
+    // Name the final video after the run's title (falling back to its folder name,
+    // then the raw file name) so downloads aren't all "final.mp4". Other files keep
+    // their real name.
+    const base = path.basename(target);
+    let downloadName = base;
+    if (base === "final.mp4") {
+      const titled = safeFileBase(run.title || "") || safeFileBase(run.folder_name || "");
+      if (titled) downloadName = `${titled}${ext}`;
+    }
+    // RFC 5987: filename* carries the real (possibly accented) name; the quoted
+    // ASCII filename is a fallback for older clients.
+    const ascii = downloadName.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+    baseHeaders["Content-Disposition"] =
+      `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`;
   }
 
   // === Range request (for seeking in audio/video players) ===
