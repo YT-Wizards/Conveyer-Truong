@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useLang, useT } from "./_i18n";
+import { useT } from "./_i18n";
 
 const NAV = [
   { href: "/", fr: "Créer une vidéo", en: "Create a video", exact: true },
@@ -15,7 +15,6 @@ const NAV = [
 export function TopNav() {
   const pathname = usePathname();
   const tr = useT();
-  const { lang, setLang } = useLang();
 
   return (
     <header
@@ -65,28 +64,6 @@ export function TopNav() {
             );
           })}
         </nav>
-
-        {/* FR / EN language toggle */}
-        <div style={{ display: "flex", border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden", marginLeft: 4 }}>
-          {(["fr", "en"] as const).map((l) => (
-            <button
-              key={l}
-              type="button"
-              onClick={() => setLang(l)}
-              style={{
-                padding: "6px 10px",
-                fontSize: 12,
-                fontWeight: 700,
-                cursor: "pointer",
-                border: "none",
-                background: lang === l ? "var(--accent)" : "transparent",
-                color: lang === l ? "#fff" : "var(--fg-muted)",
-              }}
-            >
-              {l.toUpperCase()}
-            </button>
-          ))}
-        </div>
       </div>
     </header>
   );
