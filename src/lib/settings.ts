@@ -144,6 +144,9 @@ export const SETTING_KEYS = [
   "YT_SEPARATE_QUERY",         // #1: 1 = search YouTube with the planner's short title-optimized youtube_query (no suffix augmentation); per-frame scoring stays on the descriptive query. 0 = off (use visualQuery + augmentation). Default 0.
   "YT_TITLE_RERANK",           // #2: 1 = before download, one Gemini call scores each candidate title on relevance × cleanliness; download order is reranked and the beat early-bails to stock when the best combined score is below YT_RERANK_FLOOR. 0 = off. Default 0.
   "YT_RERANK_FLOOR",           // #2: early-bail threshold for the best combined (relevance·cleanliness/100, 0-100) title score — below this the whole YouTube pool is treated as hopeless → straight to stock/AI. Default 45.
+  "YT_RERANK_RETRIES",         // Phase 1A: extra retries for the title-rerank Gemini call on TRANSIENT failures (5xx/429/timeout/network) before failing open. Restores the cheap pre-download early-bail when Gemini 503s. 0 = today's single-shot. Default 2.
+  "YT_TEXT_VETO_LIMIT",        // Phase 1B: YouTube circuit breaker. Bail to stock/AI after this many CONSECUTIVE candidates whose terminal outcome is a text veto (caption-saturated pool, e.g. beat 5). Counts only terminal text vetoes (after segment-retry + crop-recovery); accept/below-bar/dead reset it. 0 = off (today's behavior). Default 3.
+  "YT_DOWNLOAD_CONCURRENCY",   // Phase 3 (Step 2): max CONCURRENT yt-dlp segment downloads across all beats (1–8). Separate from VISUAL_CONCURRENCY so the risky knob (parallel YouTube hits from one IP) is dialed independently. 1 = serialized (today's behavior). Default 1; raise once parallel downloads prove stable.
   "AI_IMAGE_STYLE",            // default style suffix for AI image/video prompts (channel can override)
 
   // ── Reliability / scaling ─────────────────────────────────────────
@@ -387,6 +390,9 @@ export const DEFAULTS: Record<SettingKey, string> = {
   YT_SEPARATE_QUERY: "1",
   YT_TITLE_RERANK: "1",
   YT_RERANK_FLOOR: "58",
+  YT_RERANK_RETRIES: "2",
+  YT_TEXT_VETO_LIMIT: "3",
+  YT_DOWNLOAD_CONCURRENCY: "1",
   AI_IMAGE_STYLE: "cinematic, photo realistic, natural lighting, documentary",
 
   // Reliability / scaling

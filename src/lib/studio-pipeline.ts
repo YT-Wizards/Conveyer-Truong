@@ -101,6 +101,10 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
   try {
     clearCancelled(runId);
     updateRun.run("running", null, runId);
+    // Phase 0 — per-stage timing baseline (additive, observability only; no
+    // behavior/concurrency change). Stage marks are taken at each stage boundary
+    // and summarized in one PERF log line at the end.
+    const tStart = Date.now();
     const cfg = readConfig(runId);
     const avatar = readAvatar(runId);
     log(
@@ -117,6 +121,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
     const voiceover = await synthesizeVoiceover(runId, script, audioDir, {
       voiceOverride: voiceRow?.preset_voice_id ?? null,
     });
+    const tVoice = Date.now();
     fs.writeFileSync(path.join(runDir, "words.json"), JSON.stringify(voiceover.words, null, 2), "utf-8");
     checkCancelled(runId);
     if (voiceover.words.length === 0) {
@@ -153,6 +158,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
     }
     beats[beats.length - 1].endMs = Math.max(beats[beats.length - 1].startMs + 200, durMs);
     fs.writeFileSync(path.join(runDir, "beats.json"), JSON.stringify(beats, null, 2), "utf-8");
+    const tPlan = Date.now();
 
     // 3. Fetch visuals + generate avatar clips per beat (concurrency-limited).
     // Avatar slices are cut from a PCM WAV copy of the narration — MP3 input
@@ -229,6 +235,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
         return { ...beat, visualPath, avatarClipPath };
       })
     );
+    const tAcquire = Date.now();
     checkCancelled(runId);
 
     // 3b. No black screens: any non-avatar beat whose visual failed reuses the
@@ -284,8 +291,24 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
 
     // 4. Composite over the master voiceover.
     const finalPath = await assembleStudioVideo(runId, voiceover.filePath, renderBeats, runDir, cfg.format, cfg.sceneTransitions);
+    const tAssemble = Date.now();
     try { setDuration.run(voiceover.durationSec, runId); } catch {} // Cost Monitoring — fail-open
     updateRun.run("done", finalPath, runId);
+
+    // Phase 0 — per-stage timing baseline. One PERF summary line: per-stage
+    // wall-clock + beat counts (realized real/AI source) + average acquisition
+    // wall-time per beat. Observability only — no effect on the rendered output.
+    const sec = (ms: number) => (ms / 1000).toFixed(1);
+    const avgAcquire = renderBeats.length > 0 ? (tAcquire - tPlan) / renderBeats.length : 0;
+    log(
+      runId,
+      "info",
+      `PERF: Voiceover ${sec(tVoice - tStart)}s · Planning ${sec(tPlan - tVoice)}s · ` +
+        `Acquire ${sec(tAcquire - tPlan)}s · Assemble ${sec(tAssemble - tAcquire)}s · ` +
+        `Total ${sec(tAssemble - tStart)}s | beats=${renderBeats.length} ` +
+        `real=${actualReal} ai=${actualAi} avg_acquire=${sec(avgAcquire)}s/beat`,
+      { stage: "pipeline" }
+    );
     log(runId, "success", "Pipeline complete", { stage: "pipeline", data: { finalPath } });
   } catch (e) {
     if (e instanceof CancelledError) {

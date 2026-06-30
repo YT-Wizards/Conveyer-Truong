@@ -1,8 +1,9 @@
 ﻿import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { getSetting } from "../settings";
+import { pLimit } from "../plimit";
 import { resolveFfmpeg } from "../ffmpeg-bin";
 import { log } from "../logger";
 import { kenBurns } from "./ken-burns";
@@ -359,7 +360,129 @@ function configuredProviders(): string[] {
   return list.length > 0 ? list : ["pexels", "pixabay", "openverse", "wikimedia"];
 }
 
+/**
+ * Phase 3 (Step 1) — inert async drop-in for spawnSync. A Promise-wrapped `spawn`
+ * that reproduces spawnSync's RESULT CONTRACT so a call site can migrate by simply
+ * replacing `spawnSync(file, args, opts)` with `await runAsync(file, args, opts)` and
+ * keeping its existing `r.status` / `r.stdout` / `r.error` checks unchanged:
+ *   - never rejects — always resolves with `{ status, signal, stdout, stderr, error }`;
+ *   - returns string output when `encoding` is set, Buffer otherwise (spawnSync rule);
+ *   - on timeout: kills the child (killSignal, default SIGTERM) and sets `error`
+ *     (code ETIMEDOUT), matching spawnSync's timeout behavior;
+ *   - on maxBuffer overflow (default 1 MiB, as spawnSync): kills + sets `error` ENOBUFS;
+ *   - on spawn failure (ENOENT, …): `status: null` with `error` set.
+ * The ONLY semantic gain over spawnSync is that it does not block the event loop while
+ * the child runs — so concurrent beats' I/O and timers progress during a long download.
+ * NOTHING calls this yet; it is added ahead of the Step 2 downloadYouTube conversion so
+ * it can be reviewed and `tsc`/build-verified in isolation.
+ */
+interface RunResult {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string | Buffer;
+  stderr: string | Buffer;
+  error?: Error;
+}
+interface RunOptions {
+  encoding?: BufferEncoding;
+  timeout?: number;
+  maxBuffer?: number;
+  killSignal?: NodeJS.Signals;
+  stdio?: "pipe" | "ignore";
+  cwd?: string;
+}
+function runAsync(file: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
+  const { encoding, timeout, maxBuffer = 1024 * 1024, killSignal = "SIGTERM", stdio, cwd } = opts;
+  const empty = (): string | Buffer => (encoding ? "" : Buffer.alloc(0));
+  return new Promise<RunResult>((resolve) => {
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(file, args, { stdio: stdio === "ignore" ? "ignore" : "pipe", cwd });
+    } catch (err) {
+      resolve({ status: null, signal: null, stdout: empty(), stderr: empty(), error: err as Error });
+      return;
+    }
+
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outLen = 0;
+    let errLen = 0;
+    let settled = false;
+    let timedOut = false;
+    let bufferError: Error | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let escalating = false;
+
+    // Phase 3 (Step 2) — TERM→KILL escalation. Send killSignal (default SIGTERM) once,
+    // then, if the child ignores it and never emits "close", force an uncatchable SIGKILL
+    // after a short grace. SIGKILL guarantees the OS reaps the child → "close" fires →
+    // finish() runs → the promise ALWAYS settles, so a stuck download can never silently
+    // leak a YT_DOWNLOAD_CONCURRENCY slot. Idempotent: re-entry (repeated over-buffer data
+    // events) re-sends the term signal harmlessly but arms the kill timer only once.
+    const KILL_GRACE_MS = 5000;
+    const terminate = () => {
+      try { child.kill(killSignal); } catch {}
+      if (escalating) return;
+      escalating = true;
+      killTimer = setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch {}
+      }, KILL_GRACE_MS);
+    };
+
+    const finish = (status: number | null, signal: NodeJS.Signals | null, error?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      const out = Buffer.concat(outChunks, outLen);
+      const err = Buffer.concat(errChunks, errLen);
+      const timeoutErr = timedOut ? Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }) : undefined;
+      resolve({
+        status,
+        signal,
+        stdout: encoding ? out.toString(encoding) : out,
+        stderr: encoding ? err.toString(encoding) : err,
+        error: error ?? timeoutErr ?? bufferError,
+      });
+    };
+
+    child.stdout?.on("data", (d: Buffer) => {
+      outChunks.push(d);
+      outLen += d.length;
+      if (outLen > maxBuffer) {
+        bufferError = Object.assign(new Error("stdout maxBuffer length exceeded"), { code: "ENOBUFS" });
+        terminate();
+      }
+    });
+    child.stderr?.on("data", (d: Buffer) => {
+      errChunks.push(d);
+      errLen += d.length;
+      if (errLen > maxBuffer) {
+        bufferError = Object.assign(new Error("stderr maxBuffer length exceeded"), { code: "ENOBUFS" });
+        terminate();
+      }
+    });
+
+    if (timeout && timeout > 0) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        terminate();
+      }, timeout);
+    }
+
+    child.on("error", (err) => finish(null, null, err));
+    child.on("close", (code, signal) => finish(code, signal));
+  });
+}
+
 let ytDlpResolved: string | null | undefined;
+// Phase 3 (Step 1) — cold-start guard. Once YouTube downloads run truly in parallel,
+// the probe + one-time binary fetch below must happen ONCE, not once per concurrent
+// beat. This holds the single in-flight resolution so late callers await it instead of
+// racing to download to the same path; it is cleared on settle and the result is then
+// memoized in `ytDlpResolved`.
+let ytDlpInFlight: Promise<string | null> | undefined;
 /**
  * Locate yt-dlp, auto-downloading the standalone binary on first use so the
  * non-technical operator doesn't have to install anything. Order: explicit
@@ -368,6 +491,13 @@ let ytDlpResolved: string | null | undefined;
  */
 async function ensureYtDlp(runId: string): Promise<string | null> {
   if (ytDlpResolved !== undefined) return ytDlpResolved;
+  // A concurrent caller is already probing/downloading — await its single resolution.
+  // Placed BEFORE the filesystem checks so a late caller can't read a half-written
+  // `cached` file mid-download (downloadToFile writes the whole buffer at once, but the
+  // window is closed here regardless). No `await` between this check and the assignment
+  // below, so two same-tick callers can't both create an in-flight promise.
+  if (ytDlpInFlight) return ytDlpInFlight;
+
   const explicit = getSetting("YT_DLP_PATH");
   if (explicit && fs.existsSync(explicit)) return (ytDlpResolved = explicit);
 
@@ -376,24 +506,31 @@ async function ensureYtDlp(runId: string): Promise<string | null> {
   const cached = path.join(binDir, isWin ? "yt-dlp.exe" : "yt-dlp");
   if (fs.existsSync(cached)) return (ytDlpResolved = cached);
 
-  // Already on PATH?
-  const probe = spawnSync(isWin ? "yt-dlp.exe" : "yt-dlp", ["--version"], { stdio: "ignore", timeout: 15000 });
-  if (!probe.error && probe.status === 0) return (ytDlpResolved = isWin ? "yt-dlp.exe" : "yt-dlp");
+  ytDlpInFlight = (async (): Promise<string | null> => {
+    try {
+      // Already on PATH?
+      const probe = spawnSync(isWin ? "yt-dlp.exe" : "yt-dlp", ["--version"], { stdio: "ignore", timeout: 15000 });
+      if (!probe.error && probe.status === 0) return (ytDlpResolved = isWin ? "yt-dlp.exe" : "yt-dlp");
 
-  // Download the standalone binary once.
-  const asset = isWin ? "yt-dlp.exe" : process.platform === "darwin" ? "yt-dlp_macos" : "yt-dlp";
-  const url = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${asset}`;
-  try {
-    fs.mkdirSync(binDir, { recursive: true });
-    log(runId, "info", "Downloading yt-dlp (one-time, for the YouTube source)…", { stage: "visual" });
-    await downloadToFile(url, cached);
-    if (!isWin) fs.chmodSync(cached, 0o755);
-    log(runId, "success", "yt-dlp ready", { stage: "visual" });
-    return (ytDlpResolved = cached);
-  } catch (e) {
-    log(runId, "warn", `Could not obtain yt-dlp (${(e as Error).message.slice(0, 100)}) — YouTube source disabled`, { stage: "visual" });
-    return (ytDlpResolved = null);
-  }
+      // Download the standalone binary once.
+      const asset = isWin ? "yt-dlp.exe" : process.platform === "darwin" ? "yt-dlp_macos" : "yt-dlp";
+      const url = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${asset}`;
+      try {
+        fs.mkdirSync(binDir, { recursive: true });
+        log(runId, "info", "Downloading yt-dlp (one-time, for the YouTube source)…", { stage: "visual" });
+        await downloadToFile(url, cached);
+        if (!isWin) fs.chmodSync(cached, 0o755);
+        log(runId, "success", "yt-dlp ready", { stage: "visual" });
+        return (ytDlpResolved = cached);
+      } catch (e) {
+        log(runId, "warn", `Could not obtain yt-dlp (${(e as Error).message.slice(0, 100)}) — YouTube source disabled`, { stage: "visual" });
+        return (ytDlpResolved = null);
+      }
+    } finally {
+      ytDlpInFlight = undefined;
+    }
+  })();
+  return ytDlpInFlight;
 }
 
 interface VideoMeta {
@@ -611,6 +748,24 @@ async function searchYouTube(
   return [...lead, ...neutral, ...newsy];
 }
 
+// Phase 3 (Step 2) — global cap on CONCURRENT yt-dlp segment downloads, shared across all
+// beats of a run (and the whole process). Default 1 = serialized, i.e. byte-identical to the
+// old blocking spawnSync behavior; the operator can raise it once parallel downloads prove
+// stable. Separate from VISUAL_CONCURRENCY (which also governs Pexels/AI fetches) so the
+// risky knob — concurrent YouTube hits from one IP — can be dialed independently. Memoized
+// per process; rebuilt only if the setting value changes (safe: only changes between runs,
+// never mid-flight). Clamp ceiling 8 keeps a fat-fingered value from spawning a yt-dlp swarm.
+let ytDownloadLimit: ReturnType<typeof pLimit> | undefined;
+let ytDownloadLimitN = -1;
+function ytDownloadLimiter(): ReturnType<typeof pLimit> {
+  const n = Math.max(1, Math.min(8, Number(getSetting("YT_DOWNLOAD_CONCURRENCY") || "1")));
+  if (!ytDownloadLimit || ytDownloadLimitN !== n) {
+    ytDownloadLimit = pLimit(n);
+    ytDownloadLimitN = n;
+  }
+  return ytDownloadLimit;
+}
+
 /**
  * WI-8 — download a beat-length segment for ONE ranked candidate. Was the back half
  * of acquireYouTube. Claims the id in `usedIds`, picks the window (chapter-localized
@@ -684,18 +839,24 @@ async function downloadYouTube(
     }
   }
   if (c.duration) start = Math.max(0, Math.min(start, c.duration - need - 1));
-  const dl = spawnSync(
-    bin,
-    [
-      "--download-sections", `*${start}-${start + need}`,
-      "--force-keyframes-at-cuts",
-      "-f", "bv*[height<=1080]+ba/b[height<=1080]/b",
-      "--merge-output-format", "mp4",
-      "--no-warnings", "--no-playlist",
-      "-o", outPath,
-      `https://www.youtube.com/watch?v=${c.id}`,
-    ],
-    { encoding: "utf8", timeout: 180000, maxBuffer: 16 * 1024 * 1024 }
+  // Phase 3 (Step 2) — async download (non-blocking), gated by the global YT_DOWNLOAD_CONCURRENCY
+  // limiter. runAsync mirrors spawnSync's result contract, so the `dl.status` check below is
+  // unchanged. The event loop stays free while yt-dlp runs, so concurrent beats' I/O and timers
+  // (e.g. rerank AbortController) progress instead of starving.
+  const dl = await ytDownloadLimiter()(() =>
+    runAsync(
+      bin,
+      [
+        "--download-sections", `*${start}-${start + need}`,
+        "--force-keyframes-at-cuts",
+        "-f", "bv*[height<=1080]+ba/b[height<=1080]/b",
+        "--merge-output-format", "mp4",
+        "--no-warnings", "--no-playlist",
+        "-o", outPath,
+        `https://www.youtube.com/watch?v=${c.id}`,
+      ],
+      { encoding: "utf8", timeout: 180000, maxBuffer: 16 * 1024 * 1024 }
+    )
   );
   if (dl.status === 0 && fs.existsSync(outPath) && fs.statSync(outPath).size > 0) {
     log(runId, "info", `Beat: YouTube clip via yt-dlp (${c.id}, ${query})`, { stage: "visual" });
@@ -1431,44 +1592,86 @@ async function rerankByTitle(
     `Score LOW (a relevant subject does NOT save it) for vlog / "I tried" / "eating" / "X for 24 hours" / review / reaction / tutorial / how-to / news / podcast / commentary formats — these carry on-screen text and talking heads. Score HIGH for pure-footage / ambient / establishing-shot channels.\n` +
     `Candidates:\n${list}\n\n` +
     `Return STRICTLY JSON [{"i":<int>,"relevance":<int>,"cleanliness":<int>}]. No markdown.`;
-  try {
-    const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL") || "gemini-2.5-flash";
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: instr }] }],
-        generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 2000, thinkingConfig: { thinkingBudget: 0 } },
-      }),
-    });
-    if (!r.ok) throw new Error(`Gemini ${r.status}`);
-    const j = (await r.json()) as {
-      candidates?: { content?: { parts?: { text?: string }[] } }[];
-      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-    };
-    // Cost Monitoring — title-rerank is a Gemini text call.
-    recordGemini(runId, "geminiText", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, model);
-    const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-    const arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as { i: number; relevance: number; cleanliness: number }[];
-    // Combined = relevance·cleanliness/100. Candidates the model didn't score keep combined 0 (sink to tail).
-    const scoreById = new Map<number, number>();
-    for (const x of arr) {
-      const idx = Number(x.i);
-      const rel = Math.max(0, Math.min(100, Number(x.relevance)));
-      const clean = Math.max(0, Math.min(100, Number(x.cleanliness)));
-      if (Number.isFinite(idx) && Number.isFinite(rel) && Number.isFinite(clean)) scoreById.set(idx, (rel * clean) / 100);
+  const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL") || "gemini-2.5-flash";
+  // Phase 1A — transient-failure resilience for the rerank early-bail. The bail is the
+  // cheapest way to skip a hopeless YouTube pool BEFORE any download, but a single Gemini
+  // 503 used to disable it (→ the full download grind, e.g. the ~11-min beat-5 case). Retry
+  // the SAME model on TRANSIENT failures only (5xx / 429 / 20s timeout / network), with a
+  // jittered backoff (~1s, ~2.5s) that de-syncs the concurrent beats. Non-transient errors
+  // (4xx / bad JSON) fail open immediately. After the budget is spent we still return null —
+  // byte-identical fail-open behavior, just reached far less often. YT_RERANK_RETRIES=0
+  // reproduces today's single-shot exactly.
+  const retries = Math.max(0, Math.min(5, Number(getSetting("YT_RERANK_RETRIES") || "2")));
+  const attempts = retries + 1;
+  let arr: { i: number; relevance: number; cleanliness: number }[] | null = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    if (attempt > 0) {
+      // Non-blocking jittered backoff (yields the event loop; jitter de-syncs concurrent beats).
+      const baseMs = attempt === 1 ? 1000 : 2500;
+      await new Promise((res) => setTimeout(res, baseMs + Math.floor(Math.random() * 300)));
     }
-    if (scoreById.size === 0) return null; // nothing parsed → fail-open
-    const ordered = candidates
-      .map((c, i) => ({ c, i, s: scoreById.get(i) ?? 0 }))
-      .sort((a, b) => b.s - a.s);
-    const topScore = ordered.length ? ordered[0].s : 0;
-    log(runId, "debug", `Beat ${beat.index}: title-rerank top=${Math.round(topScore)} order=[${ordered.slice(0, 5).map((o) => `${o.i}:${Math.round(o.s)}`).join(" ")}${ordered.length > 5 ? " …" : ""}]`, { stage: "visual" });
-    return { ordered: ordered.map((o) => o.c), topScore };
-  } catch (e) {
-    log(runId, "debug", `Beat ${beat.index}: title-rerank failed (${(e as Error).message.slice(0, 80)}) — keeping original order`, { stage: "visual" });
-    return null;
+    const ctrl = new AbortController();
+    const tt = setTimeout(() => ctrl.abort(), 20_000);
+    try {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: instr }] }],
+          generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 2000, thinkingConfig: { thinkingBudget: 0 } },
+        }),
+        signal: ctrl.signal,
+      });
+      if (!r.ok) {
+        // 5xx / 429 are transient → retry while budget remains; any other status fails open.
+        if ((r.status === 429 || r.status >= 500) && attempt < attempts - 1) {
+          log(runId, "debug", `Beat ${beat.index}: title-rerank Gemini ${r.status} — retry ${attempt + 1}/${retries}`, { stage: "visual" });
+          continue;
+        }
+        throw new Error(`Gemini ${r.status}`);
+      }
+      const j = (await r.json()) as {
+        candidates?: { content?: { parts?: { text?: string }[] } }[];
+        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+      };
+      // Cost Monitoring — title-rerank is a Gemini text call (billed only on a successful call).
+      recordGemini(runId, "geminiText", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, model);
+      const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+      arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as { i: number; relevance: number; cleanliness: number }[];
+      break; // parsed OK → leave the retry loop
+    } catch (e) {
+      // A 20s timeout (AbortError) or a network drop is transient → retry if budget remains.
+      // A non-transient error (bad JSON, "Gemini 4xx") falls through to fail-open.
+      const msg = (e as Error).message;
+      const isAbort = (e as Error).name === "AbortError";
+      const transient = isAbort || /fetch failed|network|ECONNRESET|ETIMEDOUT|terminated/i.test(msg);
+      if (transient && attempt < attempts - 1) {
+        log(runId, "debug", `Beat ${beat.index}: title-rerank ${isAbort ? "timeout" : "network error"} — retry ${attempt + 1}/${retries}`, { stage: "visual" });
+        continue;
+      }
+      log(runId, "debug", `Beat ${beat.index}: title-rerank failed (${msg.slice(0, 80)}) — keeping original order`, { stage: "visual" });
+      return null; // fail-open — caller keeps the original order and skips the bail (today's behavior)
+    } finally {
+      clearTimeout(tt);
+    }
   }
+  if (!arr) return null; // budget exhausted without a parsed result → fail-open
+
+  // Combined = relevance·cleanliness/100. Candidates the model didn't score keep combined 0 (sink to tail).
+  const scoreById = new Map<number, number>();
+  for (const x of arr) {
+    const idx = Number(x.i);
+    const rel = Math.max(0, Math.min(100, Number(x.relevance)));
+    const clean = Math.max(0, Math.min(100, Number(x.cleanliness)));
+    if (Number.isFinite(idx) && Number.isFinite(rel) && Number.isFinite(clean)) scoreById.set(idx, (rel * clean) / 100);
+  }
+  if (scoreById.size === 0) return null; // nothing parsed → fail-open
+  const ordered = candidates
+    .map((c, i) => ({ c, i, s: scoreById.get(i) ?? 0 }))
+    .sort((a, b) => b.s - a.s);
+  const topScore = ordered.length ? ordered[0].s : 0;
+  log(runId, "debug", `Beat ${beat.index}: title-rerank top=${Math.round(topScore)} order=[${ordered.slice(0, 5).map((o) => `${o.i}:${Math.round(o.s)}`).join(" ")}${ordered.length > 5 ? " …" : ""}]`, { stage: "visual" });
+  return { ordered: ordered.map((o) => o.c), topScore };
 }
 
 /**
@@ -1556,6 +1759,13 @@ async function youtubeScoredFallback(
   // Walk the ranking; SCORE up to maxCandidates downloaded clips. A candidate that fails
   // to download just advances to the next ranked one (no scoring slot consumed).
   let scoredCount = 0;
+  // Phase 1B — YouTube circuit breaker. Bail to stock/AI after YT_TEXT_VETO_LIMIT CONSECUTIVE
+  // candidates whose TERMINAL outcome is a text veto (caption-saturated pool, e.g. the beat-5
+  // case). Counts a text veto only after segment-retry AND crop-recovery have failed to rescue
+  // the clip, and resets on any accept / below-bar / dead — so a relevant pool with a good late
+  // hit (beat 1) is never cut short. 0 = off (today's behavior); clamped to the candidate budget.
+  const textVetoLimit = Math.max(0, Math.min(maxCandidates, Number(getSetting("YT_TEXT_VETO_LIMIT") || "3")));
+  let consecutiveTextVetoes = 0;
   for (const candidate of pool) {
     if (scoredCount >= maxCandidates) break;
     // WI-12 — dedup race: the ranked list is frozen at search time (WI-8), so a concurrently
@@ -1579,6 +1789,9 @@ async function youtubeScoredFallback(
     // later worse segment-retry window can't shadow the ideal crop target. Cropped AFTER the window
     // loop, on this held copy — never the last window.
     let cropCand: { path: string; mean: number; textFractions: number[] } | null = null;
+    // Phase 1B — did THIS candidate terminate on a text veto? Set at the window loop's terminal
+    // points; cleared if crop-recovery rescues clean footage. Drives the circuit breaker below.
+    let candidateTextVeto = false;
 
     // WI-9 — inner loop over WINDOWS of this same video (window 0 = the default offset;
     // windows 1..segRetries = text-free-segment retries). The acceptance math (WI-4) is
@@ -1689,7 +1902,7 @@ async function youtubeScoredFallback(
             log(runId, "debug", `Beat ${beat.index}: youtube segment-retry fetch failed (${(e as Error).message.slice(0, 100)})`, { stage: "visual" });
             res = null;
           }
-          if (!res) break; // retry download failed → give up this video (crop still runs on cropCand)
+          if (!res) { candidateTextVeto = true; break; } // retry download failed on a text-vetoed clip → give up (crop still runs on cropCand)
           continue; // re-score the new window
         }
       }
@@ -1697,6 +1910,7 @@ async function youtubeScoredFallback(
       // Give up this video's WINDOWS (not acceptable, no clean retry). Crop-recovery (if any held
       // candidate) runs after this loop.
       log(runId, "info", `Beat ${beat.index}: YouTube candidate ${winLabel} rejected (${reason})`, { stage: "visual" });
+      candidateTextVeto = reason === "text"; // Phase 1B — only a text veto counts toward the breaker (dead/below-bar reset it)
       try { fs.unlinkSync(tmpClip); } catch {}
       break;
     }
@@ -1708,6 +1922,7 @@ async function youtubeScoredFallback(
     if (cropCand && cropRecovery) {
       const cropScore = await tryCropRecovery(runId, beat, query, beatDurSec, cropCand.path, videoContext, cropCand.textFractions);
       if (cropScore != null) {
+        candidateTextVeto = false; // Phase 1B — crop-recovery yielded a clean clip → not a terminal text veto
         // tryCropRecovery left the cropped clip at cropCand.path → route through best-of-N.
         if (cropScore >= excellentBar) {
           try { fs.renameSync(cropCand.path, heldBest); } catch { fs.copyFileSync(cropCand.path, heldBest); try { fs.unlinkSync(cropCand.path); } catch {} }
@@ -1722,6 +1937,17 @@ async function youtubeScoredFallback(
         }
       } else {
         try { fs.unlinkSync(cropCand.path); } catch {} // crop failed/rejected → drop the held copy
+      }
+    }
+
+    // Phase 1B — circuit breaker: tally CONSECUTIVE terminal text vetoes; any non-text outcome
+    // (accept / below-bar / dead) resets the run. When a caption-saturated pool reaches the limit
+    // we stop downloading and fall through to the held best (if any) or stock/AI below.
+    if (textVetoLimit > 0) {
+      consecutiveTextVetoes = candidateTextVeto ? consecutiveTextVetoes + 1 : 0;
+      if (candidateTextVeto && consecutiveTextVetoes >= textVetoLimit) {
+        log(runId, "info", `Beat ${beat.index}: YouTube circuit breaker triggered: ${consecutiveTextVetoes} consecutive text vetoes — bailing to fallback`, { stage: "visual" });
+        break;
       }
     }
   }
