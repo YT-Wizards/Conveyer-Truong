@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { log } from "../logger";
 import { getSetting } from "../settings";
 import { checkCancelled } from "../cancellation";
-import { uploadAsset, heygenPost, heygenGet } from "./heygen-client";
+import { uploadAsset, heygenPost, heygenGet, type HeygenAsset } from "./heygen-client";
 
 /**
  * HeyGen talking-head video generation, driven by OUR ElevenLabs voiceover.
@@ -75,7 +75,7 @@ export async function generateAvatarClip(
   if (!fs.existsSync(audioPath)) throw new Error(`Voiceover not found for HeyGen: ${audioPath}`);
 
   log(runId, "info", `Uploading voiceover to HeyGen (audio asset)`, { stage: "avatar_video" });
-  const asset = await uploadAsset(fs.readFileSync(audioPath), "audio/mpeg");
+  const asset = await uploadWithRetry(runId, audioPath);
   const audioAssetId = asset.id;
 
   // Only force a background colour when one is explicitly configured. Otherwise
@@ -102,7 +102,7 @@ export async function generateAvatarClip(
 
   const url = await pollVideo(runId, videoId);
   log(runId, "info", `HeyGen render complete — downloading MP4`, { stage: "avatar_video" });
-  await download(url, outPath);
+  await download(runId, url, outPath);
   log(runId, "success", `Avatar video saved`, { stage: "avatar_video", data: { videoId } });
   return outPath;
 }
@@ -138,6 +138,61 @@ async function createWithRetry(runId: string, body: unknown): Promise<string> {
   throw new Error(`HeyGen generate failed after ${MAX} attempts: ${lastErr}`);
 }
 
+/**
+ * Flatten an error to message + the UNDERLYING cause code. undici surfaces a bare
+ * `TypeError: fetch failed` and hides the real reason (DNS/connect/reset) in
+ * `.cause.code` (ETIMEDOUT / ECONNRESET / EAI_AGAIN / UND_ERR_CONNECT_TIMEOUT …).
+ * Exposing it is the whole point — so the REAL failure is visible in every run's log.
+ */
+function errDetail(e: unknown): string {
+  const err = e as Error & { cause?: { code?: string; message?: string } };
+  const cause = err?.cause?.code || err?.cause?.message;
+  const msg = err?.message || String(e);
+  return cause ? `${msg} [cause: ${cause}]` : msg;
+}
+
+/** Transient upload failures worth retrying: any transport/timeout error, plus HTTP 429/5xx. Permanent 4xx (auth/validation) fail fast. */
+function isTransientUpload(detail: string): boolean {
+  const m = detail.match(/asset upload (\d{3})/);
+  if (m) {
+    const code = Number(m[1]);
+    return code === 429 || code >= 500;
+  }
+  return true; // no HTTP status → transport/DNS/timeout → transient
+}
+
+/**
+ * The raw audio upload (upload.heygen.com) was a ONE-SHOT call: a single transient
+ * DNS/connect stall or a 5xx/429 dropped the whole beat to b-roll. Retry it on
+ * transport-level + transient-HTTP failures, logging the underlying cause each time
+ * so the real reason is visible on every machine. The file is read once; uploadAsset
+ * rebuilds its own body per call, so retries are safe. HEYGEN_UPLOAD_RETRIES = extra
+ * attempts (attempts = retries + 1; default 2 → 3 tries; 0 = one-shot, old behavior).
+ */
+async function uploadWithRetry(runId: string, audioPath: string): Promise<HeygenAsset> {
+  const retries = Math.max(0, Math.min(5, Number(getSetting("HEYGEN_UPLOAD_RETRIES") || "2")));
+  const MAX = retries + 1;
+  const bytes = fs.readFileSync(audioPath);
+  let lastErr = "";
+  for (let attempt = 1; attempt <= MAX; attempt++) {
+    try {
+      return await uploadAsset(bytes, "audio/mpeg");
+    } catch (e) {
+      lastErr = errDetail(e);
+      if (attempt < MAX && isTransientUpload(lastErr)) {
+        const wait = attempt * 2000; // 2s, 4s, …
+        log(runId, "warn", `HeyGen audio upload attempt ${attempt}/${MAX} failed (${lastErr.slice(0, 160)}) — retry in ${wait / 1000}s`, {
+          stage: "avatar_video",
+        });
+        await new Promise((r) => setTimeout(r, wait));
+        continue;
+      }
+      throw new Error(`HeyGen audio upload failed after ${attempt} attempt(s): ${lastErr}`);
+    }
+  }
+  throw new Error(`HeyGen audio upload failed after ${MAX} attempts: ${lastErr}`);
+}
+
 async function pollVideo(runId: string, videoId: string): Promise<string> {
   const DEADLINE = Date.now() + 20 * 60 * 1000; // 20 min ceiling
   let delay = 8000;
@@ -160,10 +215,66 @@ async function pollVideo(runId: string, videoId: string): Promise<string> {
   throw new Error("HeyGen render timed out (20 min)");
 }
 
-async function download(url: string, outPath: string): Promise<void> {
-  const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`Download HeyGen video ${resp.status}`);
-  const buf = Buffer.from(await resp.arrayBuffer());
-  if (buf.byteLength === 0) throw new Error("HeyGen video download was empty");
-  fs.writeFileSync(outPath, buf);
+// H1b — the finished-MP4 download was a bare `fetch(url)` with NO timeout and NO
+// retry, so a transient connect stall (UND_ERR_CONNECT_TIMEOUT) after a successful
+// render still dropped the beat to b-roll. Give it the same treatment as the upload.
+const DOWNLOAD_TIMEOUT_MS = 120_000;
+
+/** One download attempt: hard AbortController timeout, normalized to a clear message on abort. */
+async function downloadOnce(url: string, outPath: string): Promise<void> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), DOWNLOAD_TIMEOUT_MS);
+  try {
+    const resp = await fetch(url, { signal: ctrl.signal });
+    if (!resp.ok) throw new Error(`Download HeyGen video ${resp.status}`);
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.byteLength === 0) throw new Error("HeyGen video download was empty");
+    fs.writeFileSync(outPath, buf);
+  } catch (e) {
+    if (e instanceof Error && e.name === "AbortError") {
+      throw new Error(`download timed out after ${DOWNLOAD_TIMEOUT_MS / 1000}s`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+/** Transient download failures worth retrying: transport/timeout/empty, plus HTTP 429/5xx. Permanent 4xx (e.g. an expired signed URL) fail fast. */
+function isTransientDownload(detail: string): boolean {
+  const m = detail.match(/Download HeyGen video (\d{3})/);
+  if (m) {
+    const code = Number(m[1]);
+    return code === 429 || code >= 500;
+  }
+  return true; // transport/DNS/timeout/empty → transient
+}
+
+/**
+ * Download the finished MP4 with timeout + retry, surfacing the underlying cause each
+ * time (mirrors uploadWithRetry). HEYGEN_DOWNLOAD_RETRIES = extra attempts (attempts =
+ * retries + 1; default 2 → 3 tries; 0 = one-shot, old behavior). The signed URL from
+ * pollVideo stays valid for a short window, so re-fetching the same URL is safe.
+ */
+async function download(runId: string, url: string, outPath: string): Promise<void> {
+  const retries = Math.max(0, Math.min(5, Number(getSetting("HEYGEN_DOWNLOAD_RETRIES") || "2")));
+  const MAX = retries + 1;
+  let lastErr = "";
+  for (let attempt = 1; attempt <= MAX; attempt++) {
+    try {
+      return await downloadOnce(url, outPath);
+    } catch (e) {
+      lastErr = errDetail(e);
+      if (attempt < MAX && isTransientDownload(lastErr)) {
+        const wait = attempt * 2000; // 2s, 4s, …
+        log(runId, "warn", `HeyGen MP4 download attempt ${attempt}/${MAX} failed (${lastErr.slice(0, 160)}) — retry in ${wait / 1000}s`, {
+          stage: "avatar_video",
+        });
+        await new Promise((r) => setTimeout(r, wait));
+        continue;
+      }
+      throw new Error(`HeyGen MP4 download failed after ${attempt} attempt(s): ${lastErr}`);
+    }
+  }
+  throw new Error(`HeyGen MP4 download failed after ${MAX} attempts: ${lastErr}`);
 }

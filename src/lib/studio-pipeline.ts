@@ -214,7 +214,12 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
             recordHeygen(runId, Math.max(0, (beat.endMs - beat.startMs) / 1000));
             avatarClipPath = clip;
           } catch (e) {
-            log(runId, "warn", `Beat ${beat.index} avatar failed (${(e as Error).message.slice(0, 140)}) — using b-roll for it`, {
+            // Surface undici's hidden `.cause.code` (ETIMEDOUT/ECONNRESET/EAI_AGAIN/…),
+            // otherwise a network failure only ever shows as the opaque "fetch failed".
+            const err = e as Error & { cause?: { code?: string; message?: string } };
+            const cause = err.cause?.code || err.cause?.message;
+            const detail = (cause ? `${err.message} [cause: ${cause}]` : err.message).slice(0, 180);
+            log(runId, "warn", `Beat ${beat.index} avatar failed (${detail}) — using b-roll for it`, {
               stage: "avatar_video",
             });
             // Degrade to b-roll: if there's no visual yet (was a full avatar beat), fetch one.

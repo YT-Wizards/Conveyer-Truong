@@ -147,6 +147,8 @@ export const SETTING_KEYS = [
   "YT_RERANK_RETRIES",         // Phase 1A: extra retries for the title-rerank Gemini call on TRANSIENT failures (5xx/429/timeout/network) before failing open. Restores the cheap pre-download early-bail when Gemini 503s. 0 = today's single-shot. Default 2.
   "YT_TEXT_VETO_LIMIT",        // Phase 1B: YouTube circuit breaker. Bail to stock/AI after this many CONSECUTIVE candidates whose terminal outcome is a text veto (caption-saturated pool, e.g. beat 5). Counts only terminal text vetoes (after segment-retry + crop-recovery); accept/below-bar/dead reset it. 0 = off (today's behavior). Default 3.
   "YT_DOWNLOAD_CONCURRENCY",   // Phase 3 (Step 2): max CONCURRENT yt-dlp segment downloads across all beats (1–8). Separate from VISUAL_CONCURRENCY so the risky knob (parallel YouTube hits from one IP) is dialed independently. 1 = serialized (today's behavior). Default 1; raise once parallel downloads prove stable.
+  "HEYGEN_UPLOAD_RETRIES",     // extra retries for the HeyGen voiceover upload on TRANSIENT failures (transport/DNS/timeout, 429, 5xx) before dropping the beat to b-roll. Permanent 4xx fail fast. attempts = retries + 1. 0 = one-shot (old behavior). Default 2 (clamped 0–5).
+  "HEYGEN_DOWNLOAD_RETRIES",   // H1b: extra retries for the FINAL rendered-MP4 download (has a 120s per-attempt timeout) on TRANSIENT failures (transport/DNS/connect-timeout, 429, 5xx). Permanent 4xx (e.g. expired signed URL) fail fast. attempts = retries + 1. 0 = one-shot (old behavior). Default 2 (clamped 0–5).
   "AI_IMAGE_STYLE",            // default style suffix for AI image/video prompts (channel can override)
 
   // ── Reliability / scaling ─────────────────────────────────────────
@@ -393,6 +395,8 @@ export const DEFAULTS: Record<SettingKey, string> = {
   YT_RERANK_RETRIES: "2",
   YT_TEXT_VETO_LIMIT: "3",
   YT_DOWNLOAD_CONCURRENCY: "1",
+  HEYGEN_UPLOAD_RETRIES: "2",
+  HEYGEN_DOWNLOAD_RETRIES: "2",
   AI_IMAGE_STYLE: "cinematic, photo realistic, natural lighting, documentary",
 
   // Reliability / scaling
