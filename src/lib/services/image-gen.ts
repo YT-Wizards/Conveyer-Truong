@@ -53,7 +53,7 @@ export async function generateImage(
   return { filePath, provider };
 }
 
-async function labs69Image(runId: string, prompt: string, outPath: string): Promise<string> {
+export async function labs69Image(runId: string, prompt: string, outPath: string): Promise<string> {
   const model = getSetting("IMAGE_MODEL") || undefined; // server default = imagen-4
   let aspectRatio = getSetting("IMAGE_RATIO") || undefined;
 

@@ -8,6 +8,7 @@ import { resolveFfmpeg } from "../ffmpeg-bin";
 import { log } from "../logger";
 import { kenBurns } from "./ken-burns";
 import { animateScene } from "./img2vid";
+import { labs69Image } from "./image-gen";
 import { generateImageUrl, generateVideoUrl, downloadKie } from "./kie";
 import { recordGemini, recordKieImage, recordKieVeo, recordLabs69 } from "./cost-ledger";
 import {
@@ -1165,9 +1166,9 @@ function keywordHeuristic(beat: Beat): "video" | null {
  * Returns the chosen media plus the reason (for logging / diagnostics).
  */
 function resolveAiMedia(beat: Beat): { media: "image" | "video"; reason: string } {
-  const mode = (getSetting("KIE_AI_MEDIA") || "auto").toLowerCase();
+  const mode = (getSetting("KIE_AI_MEDIA") || "image").toLowerCase();
   if (mode === "image" || mode === "video") return { media: mode, reason: `global:${mode}` };
-  // mode === "auto" (or any unrecognized value → treat as auto)
+  // empty defaults to image above; explicit "auto" (or any unrecognized value) → per-beat routing
   if (beat.aiMedia === "video" || beat.aiMedia === "image") return { media: beat.aiMedia, reason: "planner" };
   const kw = keywordHeuristic(beat);
   if (kw) return { media: kw, reason: "keyword" };
@@ -2359,9 +2360,53 @@ async function acquireAi(
     log(runId, "warn", `Beat ${beat.index}: kie.ai produced nothing after ${maxAttempts} attempts — falling back to 69labs/Grok`, { stage: "visual" });
   }
   const prompt = buildPrompt("");
+  const dir = path.dirname(outPath);
+
+  // 69labs branch. When 69labs is the CHOSEN AI provider, honor the AI-media mode
+  // (image / video / auto) just like kie: image → a 69labs still + Ken Burns,
+  // video → Grok text-to-video. (When we arrive here as a KIE fallback — kie
+  // produced nothing — provider is still "kie", so we skip straight to the video
+  // engine below as a last resort.)
+  if (provider === "69labs") {
+    const { media, reason } = resolveAiMedia(beat);
+    log(runId, "debug", `Beat ${beat.index}: AI media = ${media} (reason=${reason})`, { stage: "visual" });
+    if (media === "image") {
+      // 69labs still → score → regenerate if weak (mirrors the kie nano-banana path).
+      let best: { path: string; score: number } | null = null;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const tmpImg = path.join(os.tmpdir(), `l69_${runId.slice(0, 8)}_${beat.index}_${attempt}.png`);
+        try {
+          await labs69Image(runId, buildPrompt(VARIANTS[attempt % VARIANTS.length]), tmpImg);
+          recordLabs69(runId); // Cost Monitoring — every generated image is billed (incl. regens)
+        } catch (e) {
+          log(runId, "debug", `Beat ${beat.index}: 69labs image gen failed (${(e as Error).message.slice(0, 80)})`, { stage: "visual" });
+          if (attempt < maxAttempts - 1) await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+          continue;
+        }
+        const score = maxAttempts === 1 ? 100 : await scoreLocalImage(runId, beat.index, gateQuery, beat.text, videoContext, tmpImg);
+        if (!best || score > best.score) {
+          if (best) { try { fs.unlinkSync(best.path); } catch {} }
+          best = { path: tmpImg, score };
+        } else {
+          try { fs.unlinkSync(tmpImg); } catch {}
+        }
+        if (score >= threshold) break;
+        if (attempt < maxAttempts - 1) {
+          log(runId, "info", `Beat ${beat.index}: 69labs image scored ${score}% (<${threshold}) — regenerating ${attempt + 1}/${maxAttempts - 1}`, { stage: "visual" });
+        }
+      }
+      if (best) {
+        kenBurns(best.path, outPath, beatDurSec, beat.index % 2 === 1, resolution);
+        try { fs.unlinkSync(best.path); } catch {}
+        log(runId, "info", `Beat ${beat.index}: AI still via 69labs + Ken Burns — match ${best.score}%`, { stage: "visual" });
+        return { path: outPath, kind: "ai", provider: "69labs:image" };
+      }
+      log(runId, "warn", `Beat ${beat.index}: 69labs image produced nothing after ${maxAttempts} attempts — falling back to 69labs video`, { stage: "visual" });
+      // fall through to the Grok video engine below
+    }
+  }
 
   // 69labs / Grok text-to-video (reuses the existing engine + retries).
-  const dir = path.dirname(outPath);
   const pseudo: Scene = {
     index: beat.index,
     text: beat.text,
