@@ -20,12 +20,15 @@ export function ProviderVoiceFields({ provider, val, set }: { provider: string; 
   return (
     <>
       {provider === "heygen" ? (
-        <div className="faint" style={{ fontSize: 12 }}>
-          {tr(
-            "La narration utilise la clé + voice_id HeyGen (section Avatar ci-dessous).",
-            "Narration uses the HeyGen key + voice_id (Avatar section below)."
-          )}
-        </div>
+        <>
+          <VoicePicker label={`${meta.label} — voice_id`} settingKey={meta.voiceIdKey} which="hg" val={val} set={set} />
+          <div className="faint" style={{ fontSize: 12 }}>
+            {tr(
+              "La narration utilise la clé HeyGen (section Avatar ci-dessous).",
+              "Narration uses the HeyGen key (Avatar section below)."
+            )}
+          </div>
+        </>
       ) : (
         <>
           <SettingsField label={`${meta.label} — API key`} settingKey={meta.apiKey} val={val} set={set} />

@@ -4,7 +4,6 @@ import { useT } from "../_i18n";
 import { AI_PROVIDERS, VOICE_PROVIDERS } from "@/lib/providers";
 import { useSettings } from "./_components/useSettings";
 import { SettingsField } from "./_components/SettingsField";
-import { VoicePicker } from "./_components/VoicePicker";
 import { ProviderAiFields } from "./_components/ProviderAiFields";
 import { ProviderVoiceFields } from "./_components/ProviderVoiceFields";
 import { FootageSources } from "./_components/FootageSources";
@@ -53,13 +52,14 @@ export default function ParametresPage() {
         <ProviderAiFields provider={aiProvider} val={val} set={set} />
         <ProviderVoiceFields provider={voiceProvider} val={val} set={set} />
 
-        {/* Avatar (HeyGen) — core feature, always shown */}
+        {/* Avatar (HeyGen) — face engine; the API key is always needed for the avatar. The
+            HeyGen voice_id lives in the voice-provider section above, shown only when the
+            voice provider IS HeyGen (otherwise it's dormant, so we don't show it here). */}
         <div style={{ display: "grid", gap: 16, borderTop: "1px solid var(--border)", paddingTop: 14 }}>
           <div className="faint" style={{ fontSize: 12, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em" }}>
             {tr("Avatar (HeyGen)", "Avatar (HeyGen)")}
           </div>
           <SettingsField label={tr("HeyGen — clé API", "HeyGen — API key")} settingKey="HEYGEN_API_KEY" val={val} set={set} />
-          <VoicePicker label={tr("HeyGen — voice_id (voix de l'avatar)", "HeyGen — voice_id (avatar voice)")} settingKey="HEYGEN_VOICE_ID" which="hg" val={val} set={set} />
         </div>
 
         {/* Essential global keys */}
