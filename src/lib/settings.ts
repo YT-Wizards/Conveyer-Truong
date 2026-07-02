@@ -194,6 +194,10 @@ export const SETTING_KEYS = [
   "COST_KIE_VEO_USD_PER_SEC",
   // HeyGen avatar render, per minute of generated clip.
   "COST_HEYGEN_USD_PER_MIN",
+  // 69labs / Grok b-roll, per generated video. No public per-unit list price, so
+  // default 0 (records the unit count but €0 amount) until the operator sets the
+  // rate from their account. Fixes the old hardcoded €0 blind spot.
+  "COST_LABS69_USD_PER_VIDEO",
   // Subscription tier pickers (Variant B). Selecting a plan derives the per-unit
   // rate automatically in pricing.ts; "Custom" falls back to the manual $ field
   // above. Lets the operator pick their subscription instead of computing a rate.
@@ -426,10 +430,12 @@ export const DEFAULTS: Record<SettingKey, string> = {
   COST_GEMINI_OUT_USD_PER_1M: "2.50",
   COST_KIE_IMAGE_USD: "0.02",
   COST_KIE_VEO_USD_PER_SEC: "0.40",
-  // HeyGen default = $1.50/min — a typical Creator-tier subscription estimate
-  // (the API/enterprise rate is lower, ~$0.30, but most accounts pay more). Only
-  // applies on avatar beats; overridable per plan in Advanced settings.
-  COST_HEYGEN_USD_PER_MIN: "1.50",
+  // HeyGen default = $1.90/min — the Creator-tier list price (matches the tier
+  // table in pricing.ts). The old $1.50 under-stated avatar cost. Only applies on
+  // avatar beats; overridable per plan in Advanced settings.
+  COST_HEYGEN_USD_PER_MIN: "1.90",
+  // 69labs / Grok — default 0 until the operator sets their account rate.
+  COST_LABS69_USD_PER_VIDEO: "0",
   // ElevenLabs tier default = Creator → $0.22/1k (matches the manual default, so
   // behavior is unchanged out of the box). HeyGen defaults to Custom = use the
   // manual $/min field above ($1.50 estimate).

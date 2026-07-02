@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useT } from "./_i18n";
+import { AvatarSelect } from "./_components/AvatarSelect";
 
 interface AvatarLite {
   id: number;
@@ -36,9 +37,7 @@ export default function CreerVideoPage() {
   const [avatarId, setAvatarId] = useState<number | null>(null);
   const [visualMode, setVisualMode] = useState<VisualMode>("mix");
   const [realPercent, setRealPercent] = useState(50);
-  const [secondsPerVisual, setSecondsPerVisual] = useState(4.5);
   const [avatarPercent, setAvatarPercent] = useState(15);
-  const [visualPrompt, setVisualPrompt] = useState("");
   const [sceneTransitions, setSceneTransitions] = useState(false);
   const [busy, setBusy] = useState(false);
   // Whether a saved draft already chose the avatar — so the avatars fetch below
@@ -59,9 +58,7 @@ export default function CreerVideoPage() {
       if (d.avatarId === null || typeof d.avatarId === "number") { setAvatarId(d.avatarId); draftChoseAvatar.current = true; }
       if (d.visualMode === "ai" || d.visualMode === "real" || d.visualMode === "mix") setVisualMode(d.visualMode);
       if (Number.isFinite(d.realPercent)) setRealPercent(d.realPercent);
-      if (Number.isFinite(d.secondsPerVisual)) setSecondsPerVisual(d.secondsPerVisual);
       if (Number.isFinite(d.avatarPercent)) setAvatarPercent(d.avatarPercent);
-      if (typeof d.visualPrompt === "string") setVisualPrompt(d.visualPrompt);
       if (typeof d.sceneTransitions === "boolean") setSceneTransitions(d.sceneTransitions);
     } catch { /* ignore corrupt draft */ }
     restored.current = true;
@@ -72,9 +69,9 @@ export default function CreerVideoPage() {
   useEffect(() => {
     if (!restored.current) return;
     try {
-      localStorage.setItem(DRAFT_KEY, JSON.stringify({ title, script, channelId, avatarId, visualMode, realPercent, secondsPerVisual, avatarPercent, visualPrompt, sceneTransitions }));
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ title, script, channelId, avatarId, visualMode, realPercent, avatarPercent, sceneTransitions }));
     } catch { /* quota / private mode */ }
-  }, [title, script, channelId, avatarId, visualMode, realPercent, secondsPerVisual, avatarPercent, visualPrompt, sceneTransitions]);
+  }, [title, script, channelId, avatarId, visualMode, realPercent, avatarPercent, sceneTransitions]);
 
   useEffect(() => {
     fetch("/api/avatars")
@@ -97,8 +94,6 @@ export default function CreerVideoPage() {
     const ch = channels.find((c) => c.id === id);
     if (!ch) return;
     setVisualMode(ch.visual_mode);
-    setSecondsPerVisual(ch.interval_sec);
-    setVisualPrompt(ch.visual_prompt ?? "");
     if (ch.avatar_id) setAvatarId(ch.avatar_id);
   }
 
@@ -119,11 +114,11 @@ export default function CreerVideoPage() {
           channelId,
           visualMode,
           realPercent: visualMode === "mix" ? realPercent : undefined,
-          secondsPerVisual,
+          // secondsPerVisual is no longer a per-run control — it's global
+          // (Settings → Advanced → SECONDS_PER_VISUAL) with a channel/global fallback.
           avatarPercent,
-          // Empty → undefined so the channel's saved prompt (or the default)
-          // still applies; a typed prompt overrides the channel for this run.
-          visualPrompt: visualPrompt.trim() || undefined,
+          // visualPrompt is no longer user-facing; the channel's saved prompt (or
+          // the system default) applies automatically via the studio route.
           sceneTransitions,
         }),
       });
@@ -200,16 +195,7 @@ export default function CreerVideoPage() {
 
         <div>
           <label className="label">{tr("Avatar", "Avatar")}</label>
-          <select className="input" value={avatarId ?? ""} onChange={(e) => setAvatarId(e.target.value === "" ? null : Number(e.target.value))}>
-            <option value="">{tr("Aucun — sans visage (b-roll uniquement)", "None — faceless (b-roll only)")}</option>
-            {/* Show ALL saved avatars so they're visibly "there"; non-ready ones
-                are disabled with their status so it's clear why they can't be used yet. */}
-            {avatars.map((a) => (
-              <option key={a.id} value={a.id} disabled={a.status !== "ready"}>
-                {a.name}{a.status !== "ready" ? ` — ${a.status === "error" ? tr("erreur", "error") : tr("préparation…", "preparing…")}` : ""}
-              </option>
-            ))}
-          </select>
+          <AvatarSelect avatars={avatars} value={avatarId} onChange={setAvatarId} />
           <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
             {preparing.length > 0 && `${preparing.length} ${tr("avatar(s) en préparation", "avatar(s) preparing")} · `}
             <Link href="/avatars">{tr("Créer ou gérer les avatars →", "Create or manage avatars →")}</Link>
@@ -266,34 +252,11 @@ export default function CreerVideoPage() {
             )}
 
             <div>
-              <label className="label">{tr("Prompt visuel (optionnel — guide le choix des images)", "Visual prompt (optional — guides what is shown)")}</label>
-              <textarea className="input" rows={4} value={visualPrompt} onChange={(e) => setVisualPrompt(e.target.value)}
-                placeholder={tr(
-                  "Vide = prompt de la chaîne (ou défaut). Décrivez le style documentaire, les lieux, quoi montrer/éviter pour chaque phrase…",
-                  "Empty = the channel's prompt (or the default). Describe the documentary style, locations, what to show/avoid for each sentence…"
-                )}
-                style={{ resize: "vertical", lineHeight: 1.5, fontFamily: "inherit" }} />
+              <label className="label">{tr("Avatar à l'écran", "Avatar on screen")} — {avatarPercent}% {tr("des plans", "of beats")}</label>
+              <input type="range" min={0} max={60} step={5} value={avatarPercent} disabled={avatarId == null}
+                onChange={(e) => setAvatarPercent(Number(e.target.value))} style={{ width: "100%", opacity: avatarId == null ? 0.4 : 1 }} />
               <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
-                {tr(
-                  "C'est le « prompt de découpage » : pour chaque phrase de la narration, Gemini écrit la requête (Pexels…) ou le prompt IA à partir de ces consignes.",
-                  "This is the \"split prompt\": for each sentence of the narration, Gemini writes the search query (Pexels…) or the AI prompt from this guidance."
-                )}
-              </div>
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
-              <div>
-                <label className="label">{tr("Intervalle par visuel (s)", "Seconds per visual")}</label>
-                <input className="input" type="number" min={1.5} max={15} step={0.5} value={secondsPerVisual}
-                  onChange={(e) => { const n = Number(e.target.value); if (e.target.value !== "" && Number.isFinite(n)) setSecondsPerVisual(n); }} />
-              </div>
-              <div>
-                <label className="label">{tr("Avatar à l'écran", "Avatar on screen")} — {avatarPercent}% {tr("des plans", "of beats")}</label>
-                <input type="range" min={0} max={60} step={5} value={avatarPercent} disabled={avatarId == null}
-                  onChange={(e) => setAvatarPercent(Number(e.target.value))} style={{ width: "100%", opacity: avatarId == null ? 0.4 : 1 }} />
-                <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
-                  {avatarId == null ? tr("Choisissez un avatar pour activer.", "Pick an avatar to enable.") : tr("Fréquence d'apparition de l'avatar.", "How often the avatar appears.")}
-                </div>
+                {avatarId == null ? tr("Choisissez un avatar pour activer.", "Pick an avatar to enable.") : tr("Fréquence d'apparition de l'avatar.", "How often the avatar appears.")}
               </div>
             </div>
 

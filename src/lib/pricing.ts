@@ -77,7 +77,7 @@ const HEYGEN_TIER_USD_PER_MIN: Record<string, number> = {
 function heygenRatePerMin(): number {
   const tier = getSetting("COST_HEYGEN_TIER").trim();
   if (tier && tier !== "Custom" && tier in HEYGEN_TIER_USD_PER_MIN) return HEYGEN_TIER_USD_PER_MIN[tier];
-  return num("COST_HEYGEN_USD_PER_MIN", 1.5);
+  return num("COST_HEYGEN_USD_PER_MIN", 1.9);
 }
 
 /** ElevenLabs TTS — billed per character of synthesized text. */
@@ -121,11 +121,12 @@ export function priceHeygen(seconds: number): PricedUsage {
 }
 
 /**
- * 69labs / Grok b-roll — no public per-unit price; billing is account-based.
- * TODO(pricing): wire a real rate (settings key) once the 69labs plan is known.
- * Until then we record the event with a 0 amount so the unit count is still
- * auditable but no fabricated cost appears.
+ * 69labs / Grok b-roll — no public per-unit list price (billing is account-based),
+ * so the rate is operator-configurable via COST_LABS69_USD_PER_VIDEO. Default 0
+ * keeps the old behavior (unit count auditable, €0 amount) until a rate is set —
+ * but now an operator on 69labs can record real cost instead of a forced €0.
  */
 export function priceLabs69Video(videos: number): PricedUsage {
-  return { amountEur: 0, units: videos, unitLabel: "videos", estimated: true };
+  const usd = Math.max(0, videos) * num("COST_LABS69_USD_PER_VIDEO", 0);
+  return { amountEur: usdToEur(usd), units: videos, unitLabel: "videos", estimated: true };
 }

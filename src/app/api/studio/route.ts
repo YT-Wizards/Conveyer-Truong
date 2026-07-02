@@ -7,6 +7,7 @@ import { sanitizeFolderName, pickAvailableFolderName } from "@/lib/run-paths";
 import { getPromptPreset } from "@/lib/prompts";
 import { getAvatar } from "@/lib/avatars";
 import { getChannel } from "@/lib/channels";
+import { getSetting } from "@/lib/settings";
 
 export const runtime = "nodejs";
 
@@ -84,7 +85,10 @@ export async function POST(req: Request) {
   const config = {
     mode: "studio",
     visualMode: body.visualMode ?? channel?.visual_mode ?? "mix",
-    secondsPerVisual: body.secondsPerVisual ?? channel?.interval_sec,
+    // Seconds-per-visual is no longer a per-run UI control. Resolve it here so the
+    // config always has a concrete number: explicit body → channel → global setting
+    // (Settings → Advanced → SECONDS_PER_VISUAL) → hardcoded 4.5.
+    secondsPerVisual: body.secondsPerVisual ?? channel?.interval_sec ?? (Number(getSetting("SECONDS_PER_VISUAL")) || 4.5),
     avatarPercent: body.avatarPercent,
     realPercent: body.realPercent,
     aiStyle: body.aiStyle ?? channel?.ai_style ?? undefined,
