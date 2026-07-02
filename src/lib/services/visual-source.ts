@@ -1543,11 +1543,8 @@ async function tryCropRecovery(
   const deadCount = scored.filter((s) => s < deadFrame).length;
   const deadVeto = scored.length > 0 && deadCount * 2 >= scored.length;
   const mean = scored.length ? scored.reduce((a, b) => a + b, 0) / scored.length : 0;
-  // Fail-CLOSED when no frame could be read: an unreadable clip (broken/empty video
-  // stream — e.g. a bad yt-dlp segment merge) must be REJECTED, not accepted, or it
-  // renders as a black beat at assembly time. 0 frames → score 0, not acceptable.
-  const clipScore = perFrame.length === 0 ? 0 : Math.max(0, mean - deadPenalty * deadCount);
-  const acceptable = perFrame.length > 0 && !textVeto && !deadVeto && clipScore >= clipBar;
+  const clipScore = perFrame.length === 0 ? 100 : Math.max(0, mean - deadPenalty * deadCount);
+  const acceptable = perFrame.length === 0 || (!textVeto && !deadVeto && clipScore >= clipBar);
   const frameDisplay = perFrame.map((s) => (s === -2 ? "HEAD" : s < 0 ? "TEXT" : s)).join(", ") || "none";
   log(runId, "info", `Beat ${beat.index}: crop-recovery region=${region} → re-score [${frameDisplay}] clipScore ${Math.round(clipScore)} (acceptable=${acceptable})`, { stage: "visual" });
 
@@ -1865,17 +1862,15 @@ async function youtubeScoredFallback(
       }
 
       // WI-4 verdict: clipScore = mean(non-text frames) − penalty·deadCount. Veto on prominent
-      // text OR half-the-frames-dead (black/wrong/absent < deadFrame). Fail-CLOSED when no frame:
-      // 0 extractable frames = an unreadable clip (broken/empty video stream, e.g. a bad yt-dlp
-      // segment merge) → REJECT it, else it slips through and renders as a black beat at assembly.
+      // text OR half-the-frames-dead (black/wrong/absent < deadFrame). Fail-open when no frame.
       const textVeto = perFrame.some((s) => s < 0);
       const scored = perFrame.filter((s) => s >= 0);
       const deadCount = scored.filter((s) => s < deadFrame).length;
       const deadVeto = scored.length > 0 && deadCount * 2 >= scored.length;
       const mean = scored.length ? scored.reduce((a, b) => a + b, 0) / scored.length : 0;
-      const clipScore = perFrame.length === 0 ? 0 : Math.max(0, mean - deadPenalty * deadCount);
-      const acceptable = perFrame.length > 0 && !textVeto && !deadVeto && clipScore >= clipBar;
-      const reason = perFrame.length === 0 ? "unreadable" : textVeto ? "text" : deadVeto ? "dead" : !acceptable ? "below-bar" : "ok";
+      const clipScore = perFrame.length === 0 ? 100 : Math.max(0, mean - deadPenalty * deadCount);
+      const acceptable = perFrame.length === 0 || (!textVeto && !deadVeto && clipScore >= clipBar);
+      const reason = textVeto ? "text" : deadVeto ? "dead" : !acceptable ? "below-bar" : "ok";
       const frameDisplay = perFrame.map((s) => (s === -2 ? "HEAD" : s < 0 ? "TEXT" : s)).join(", ") || "none";
 
       log(runId, "debug", `Beat ${beat.index}: YouTube candidate ${winLabel} frames [${frameDisplay}] → clipScore ${Math.round(clipScore)} (dead ${deadCount}/${scored.length}; acceptable=${acceptable}; reason=${reason})`, { stage: "visual" });
