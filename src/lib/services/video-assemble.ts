@@ -440,14 +440,21 @@ function concatWithCrossfade(
   let lastV = "0:v";
   let lastA = "0:a";
 
-  // Accumulated offset for xfade: sum of (prevDuration - fadeDur)
-  let cumOffset = 0;
+  // xfade offset = current output length − fade. Clamp the fade per-boundary to
+  // min(fadeDur, running output length, next clip length): a clip SHORTER than
+  // fadeDur used to drive `offset` negative (overlap starting before the source
+  // exists → the decoder shows black frames at the join). Clamping keeps every
+  // offset ≥ 0 and every fade within both clips, so a short clip just hard-cuts
+  // (tiny fade) instead of tearing to black.
+  let runningDur = clips[0].durationSec;
   for (let i = 1; i < clips.length; i++) {
-    cumOffset += clips[i - 1].durationSec - fadeDur;
+    const eff = Math.max(0, Math.min(fadeDur, runningDur, clips[i].durationSec));
+    const offset = Math.max(0, runningDur - eff);
     const vOut = `v${i}`;
     const aOut = `a${i}`;
-    videoChain += `[${lastV}][${i}:v]xfade=transition=fade:duration=${fadeDur}:offset=${cumOffset.toFixed(3)}[${vOut}];`;
-    audioChain += `[${lastA}][${i}:a]acrossfade=d=${fadeDur}[${aOut}];`;
+    videoChain += `[${lastV}][${i}:v]xfade=transition=fade:duration=${eff.toFixed(3)}:offset=${offset.toFixed(3)}[${vOut}];`;
+    audioChain += `[${lastA}][${i}:a]acrossfade=d=${eff.toFixed(3)}[${aOut}];`;
+    runningDur = runningDur + clips[i].durationSec - eff;
     lastV = vOut;
     lastA = aOut;
   }

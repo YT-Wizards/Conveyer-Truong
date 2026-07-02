@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { getSetting } from "../settings";
-import { resolveFfmpeg } from "../ffmpeg-bin";
+import { resolveFfmpeg, resolveFfprobe } from "../ffmpeg-bin";
 import { log } from "../logger";
 import type { Beat } from "./studio-plan";
 
@@ -51,6 +51,34 @@ function runFfmpeg(args: string[]): void {
   if (r.status !== 0) {
     throw new Error(`ffmpeg failed (rc=${r.status}): ${(r.stderr?.toString() ?? "").slice(-400)}`);
   }
+}
+
+/** On-disk size in bytes, or -1 if the file is missing/unreadable. */
+function fileSize(p: string | null): number {
+  if (!p) return -1;
+  try { return fs.statSync(p).size; } catch { return -1; }
+}
+
+/** Exact coded-frame count of a clip's video stream (nb_read_packets), or null if unmeasurable. */
+function probeFrameCount(clipPath: string): number | null {
+  const r = spawnSync(
+    resolveFfprobe(),
+    ["-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", clipPath],
+    { encoding: "utf8", timeout: 60000 }
+  );
+  const v = Number((r.stdout || "").trim());
+  return r.status === 0 && Number.isFinite(v) && v > 0 ? v : null;
+}
+
+/** Container duration in seconds, or null if unmeasurable. */
+function probeDurationSec(clipPath: string): number | null {
+  const r = spawnSync(
+    resolveFfprobe(),
+    ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", clipPath],
+    { encoding: "utf8", timeout: 30000 }
+  );
+  const v = Number((r.stdout || "").trim());
+  return r.status === 0 && Number.isFinite(v) && v > 0 ? v : null;
 }
 
 /** Identical video encode params across beats → the concat is a safe stream copy. */
@@ -242,6 +270,7 @@ export async function assembleStudioVideo(
   if (transitionsOn) log(runId, "info", `Scene transitions ON — dip-to-black ${Math.round(transitionSec * 1000)}ms`, { stage: "assemble" });
 
   const clipPaths: string[] = [];
+  const fillerBeats: number[] = []; // beats that fell back to a black filler — surfaced at run level below
   for (let i = 0; i < beats.length; i++) {
     const beat = beats[i];
     const fade = {
@@ -251,22 +280,48 @@ export async function assembleStudioVideo(
     const clip = path.join(beatsDir, `beat_${String(clipPaths.length).padStart(4, "0")}.mp4`);
     try {
       renderBeat(beat, clip, dim, fade);
+      // A source that decodes just enough to pass retrieval (freeze probe ok) can
+      // still exhaust/error mid-encode and yield a SHORT clip — which would slide
+      // every later beat off the narration. Verify the exact frame count; if it's
+      // materially short (>~100ms), drop to an exact-length filler so sync holds.
+      const want = beatFrames(beat, dim.fps);
+      const got = probeFrameCount(clip);
+      if (got !== null && got < want - Math.ceil(dim.fps * 0.1)) {
+        throw new Error(`short render: ${got}/${want} frames`);
+      }
       clipPaths.push(clip);
     } catch (e) {
-      // A skipped beat would shift every later beat off the narration — render
-      // an exact-length neutral filler instead so the timeline stays aligned.
-      log(runId, "warn", `Beat ${beat.index} (${beat.layout}) render failed: ${(e as Error).message.slice(0, 150)} — using filler`, {
-        stage: "assemble",
-      });
+      // A skipped beat would shift every later beat off the narration — render an
+      // exact-length neutral filler instead so the timeline stays aligned. This is
+      // a SILENT BLACK substitution, so log it LOUDLY + attributably: which asset
+      // failed and its on-disk size (0/tiny ⇒ a truncated or error-body download).
+      const src = beat.visualPath ?? beat.avatarClipPath;
+      const size = fileSize(src);
+      log(
+        runId,
+        "error",
+        `Beat ${beat.index} (${beat.layout}) render FAILED → black filler: ${(e as Error).message.slice(0, 150)} ` +
+          `[src=${src ?? "none"} size=${size < 0 ? "?" : size + "B"}]`,
+        { stage: "assemble" }
+      );
       try {
         renderFiller(beat, clip, dim);
         clipPaths.push(clip);
+        fillerBeats.push(beat.index);
       } catch {
-        log(runId, "warn", `Beat ${beat.index} filler failed too — skipped (timing may shift)`, { stage: "assemble" });
+        log(runId, "error", `Beat ${beat.index} filler failed too — skipped (timing may shift)`, { stage: "assemble" });
       }
     }
   }
   if (clipPaths.length === 0) throw new Error("No beats rendered — cannot assemble");
+  if (fillerBeats.length > 0) {
+    log(
+      runId,
+      "error",
+      `${fillerBeats.length} beat(s) fell back to a black filler: [${fillerBeats.join(", ")}] — these visuals need investigation`,
+      { stage: "assemble" }
+    );
+  }
 
   // Concat the silent beats (identical params → stream copy), then mux the ONE
   // master narration over the whole video. Audio is continuous by construction.
@@ -278,6 +333,21 @@ export async function assembleStudioVideo(
   );
   const silentPath = path.join(beatsDir, "video_silent.mp4");
   runFfmpeg(["-f", "concat", "-safe", "0", "-i", listFile, "-c", "copy", "-y", silentPath]);
+
+  // Defense-in-depth: the final mux uses -shortest, so if the concatenated video
+  // came out materially shorter than the narration (a beat rendered short despite
+  // the per-beat guard), the audio TAIL would be silently truncated. Surface it.
+  const silentDur = probeDurationSec(silentPath);
+  const voiceDur = probeDurationSec(voiceoverPath);
+  if (silentDur !== null && voiceDur !== null && silentDur < voiceDur - 0.5) {
+    log(
+      runId,
+      "error",
+      `Silent video ${silentDur.toFixed(2)}s is shorter than the narration ${voiceDur.toFixed(2)}s ` +
+        `(by ${(voiceDur - silentDur).toFixed(2)}s) — -shortest will clip the audio tail; a beat likely rendered short`,
+      { stage: "assemble" }
+    );
+  }
 
   const finalPath = path.join(outDir, "final.mp4");
   runFfmpeg([

@@ -1318,6 +1318,16 @@ async function materialize(
 ): Promise<VisualResult> {
   if (hit.kind === "video") {
     await downloadToFile(hit.url, outPath, { "User-Agent": UA });
+    // Integrity gate FIRST: a truncated download or an HTML/error body saved as
+    // .mp4 can decode just enough to pass the freeze probe below (movingFrames>0)
+    // yet break the compositor's `-stream_loop` read-to-EOF encode → silent black
+    // filler. Reject here so acquireReal's loop falls through to the next candidate.
+    const integ = probeVideoIntegrity(outPath);
+    if (!integ.ok) {
+      try { fs.unlinkSync(outPath); } catch {}
+      log(runId, "debug", `Beat ${beat.index}: ${hit.provider} video rejected — ${integ.reason}`, { stage: "visual" });
+      throw new Error(`unusable video (${integ.reason})`);
+    }
     // Reject frozen/degenerate clips (truncated download OR a static stock clip):
     // `-stream_loop -1` in the compositor would otherwise loop a single frame into
     // a freeze logged as "real video". Only reject on POSITIVE evidence (<2 moving
@@ -1331,15 +1341,12 @@ async function materialize(
     }
     // Positive confirmation the freeze probe actually ran. `null` means ffmpeg/
     // mpdecimate didn't execute (binary missing/error) — the guard is silently
-    // inactive (fail-open), which is what this log surfaces.
-    log(
-      runId,
-      "debug",
-      moving === null
-        ? `Beat ${beat.index}: ${hit.provider} video accepted — freeze probe unavailable (fail-open)`
-        : `Beat ${beat.index}: ${hit.provider} video accepted — freeze probe ok (movingFrames=${moving})`,
-      { stage: "visual" },
-    );
+    // inactive (fail-open). Surface that at WARN so an inactive guard is visible.
+    if (moving === null) {
+      log(runId, "warn", `Beat ${beat.index}: ${hit.provider} video accepted — freeze probe unavailable (fail-open, guard inactive)`, { stage: "visual" });
+    } else {
+      log(runId, "debug", `Beat ${beat.index}: ${hit.provider} video accepted — freeze probe ok (movingFrames=${moving})`, { stage: "visual" });
+    }
     return { path: outPath, kind: "video", provider: hit.provider ?? "real", attribution: hit };
   }
   const tmpImg = path.join(os.tmpdir(), `kb_${runId.slice(0, 8)}_${beat.index}${path.extname(new URL(hit.url).pathname) || ".jpg"}`);
@@ -1368,6 +1375,33 @@ function extractFrame(clipPath: string, outJpg: string, atSec = 1): boolean {
 function ffprobeBinPath(): string {
   const f = ffmpegBinPath();
   return f === "ffmpeg" ? "ffprobe" : f.replace(/ffmpeg(\.exe)?$/i, "ffprobe$1");
+}
+
+/**
+ * Cheap integrity gate for a freshly-downloaded clip: it must be a real, non-tiny
+ * file with a decodable video stream. Catches truncated downloads and HTML/error
+ * bodies saved under a .mp4 name — which can decode just enough to pass the freeze
+ * probe (movingFrames>0) yet later break the compositor's `-stream_loop` read-to-EOF
+ * encode, producing a silent black filler. Fails OPEN (ok:true) when ffprobe itself
+ * can't run, mirroring the freeze probe: never discard what we couldn't measure.
+ * Only an EXPLICIT non-positive duration or a missing video stream rejects.
+ */
+function probeVideoIntegrity(clipPath: string): { ok: boolean; reason: string } {
+  let size = -1;
+  try { size = fs.statSync(clipPath).size; } catch { return { ok: false, reason: "missing file" }; }
+  if (size < 2048) return { ok: false, reason: `tiny file (${size}B)` };
+  const r = spawnSync(
+    ffprobeBinPath(),
+    ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_type:format=duration", "-of", "default=nw=1:nk=1", clipPath],
+    { encoding: "utf8", timeout: 20000 }
+  );
+  if (r.status !== 0) return { ok: true, reason: "probe unavailable (fail-open)" }; // couldn't measure → don't discard
+  const out = (r.stdout || "").toString();
+  if (!/\bvideo\b/.test(out)) return { ok: false, reason: "no video stream" };
+  const durMatch = out.match(/(\d+\.?\d*)\s*$/);
+  const dur = durMatch ? Number(durMatch[1]) : NaN;
+  if (Number.isFinite(dur) && dur <= 0) return { ok: false, reason: "zero duration" };
+  return { ok: true, reason: "ok" };
 }
 
 /**
