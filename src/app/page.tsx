@@ -37,6 +37,7 @@ export default function CreerVideoPage() {
   const [avatarId, setAvatarId] = useState<number | null>(null);
   const [visualMode, setVisualMode] = useState<VisualMode>("mix");
   const [realPercent, setRealPercent] = useState(50);
+  const [secondsPerVisual, setSecondsPerVisual] = useState(4.5);
   const [avatarPercent, setAvatarPercent] = useState(15);
   const [sceneTransitions, setSceneTransitions] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -58,6 +59,7 @@ export default function CreerVideoPage() {
       if (d.avatarId === null || typeof d.avatarId === "number") { setAvatarId(d.avatarId); draftChoseAvatar.current = true; }
       if (d.visualMode === "ai" || d.visualMode === "real" || d.visualMode === "mix") setVisualMode(d.visualMode);
       if (Number.isFinite(d.realPercent)) setRealPercent(d.realPercent);
+      if (Number.isFinite(d.secondsPerVisual)) setSecondsPerVisual(d.secondsPerVisual);
       if (Number.isFinite(d.avatarPercent)) setAvatarPercent(d.avatarPercent);
       if (typeof d.sceneTransitions === "boolean") setSceneTransitions(d.sceneTransitions);
     } catch { /* ignore corrupt draft */ }
@@ -69,9 +71,9 @@ export default function CreerVideoPage() {
   useEffect(() => {
     if (!restored.current) return;
     try {
-      localStorage.setItem(DRAFT_KEY, JSON.stringify({ title, script, channelId, avatarId, visualMode, realPercent, avatarPercent, sceneTransitions }));
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ title, script, channelId, avatarId, visualMode, realPercent, secondsPerVisual, avatarPercent, sceneTransitions }));
     } catch { /* quota / private mode */ }
-  }, [title, script, channelId, avatarId, visualMode, realPercent, avatarPercent, sceneTransitions]);
+  }, [title, script, channelId, avatarId, visualMode, realPercent, secondsPerVisual, avatarPercent, sceneTransitions]);
 
   useEffect(() => {
     fetch("/api/avatars")
@@ -94,6 +96,7 @@ export default function CreerVideoPage() {
     const ch = channels.find((c) => c.id === id);
     if (!ch) return;
     setVisualMode(ch.visual_mode);
+    setSecondsPerVisual(ch.interval_sec);
     if (ch.avatar_id) setAvatarId(ch.avatar_id);
   }
 
@@ -114,8 +117,7 @@ export default function CreerVideoPage() {
           channelId,
           visualMode,
           realPercent: visualMode === "mix" ? realPercent : undefined,
-          // secondsPerVisual is no longer a per-run control — it's global
-          // (Settings → Advanced → SECONDS_PER_VISUAL) with a channel/global fallback.
+          secondsPerVisual,
           avatarPercent,
           // visualPrompt is no longer user-facing; the channel's saved prompt (or
           // the system default) applies automatically via the studio route.
@@ -250,6 +252,12 @@ export default function CreerVideoPage() {
                 <input type="range" min={0} max={100} step={5} value={realPercent} onChange={(e) => setRealPercent(Number(e.target.value))} style={{ width: "100%" }} />
               </div>
             )}
+
+            <div>
+              <label className="label">{tr("Intervalle par visuel (s)", "Seconds per visual")}</label>
+              <input className="input" type="number" min={1.5} max={15} step={0.5} value={secondsPerVisual}
+                onChange={(e) => { const n = Number(e.target.value); if (e.target.value !== "" && Number.isFinite(n)) setSecondsPerVisual(n); }} />
+            </div>
 
             <div>
               <label className="label">{tr("Avatar à l'écran", "Avatar on screen")} — {avatarPercent}% {tr("des plans", "of beats")}</label>
