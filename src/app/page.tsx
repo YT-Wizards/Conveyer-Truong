@@ -59,7 +59,9 @@ export default function CreerVideoPage() {
       if (d.avatarId === null || typeof d.avatarId === "number") { setAvatarId(d.avatarId); draftChoseAvatar.current = true; }
       if (d.visualMode === "ai" || d.visualMode === "real" || d.visualMode === "mix") setVisualMode(d.visualMode);
       if (Number.isFinite(d.realPercent)) setRealPercent(d.realPercent);
-      if (Number.isFinite(d.secondsPerVisual)) setSecondsPerVisual(d.secondsPerVisual);
+      // secondsPerVisual is intentionally NOT restored from the draft — it is seeded
+      // from the global SECONDS_PER_VISUAL below so the on-screen value is the single,
+      // visible source of truth (a stale draft must not silently resurrect an old value).
       if (Number.isFinite(d.avatarPercent)) setAvatarPercent(d.avatarPercent);
       if (typeof d.sceneTransitions === "boolean") setSceneTransitions(d.sceneTransitions);
     } catch { /* ignore corrupt draft */ }
@@ -71,9 +73,9 @@ export default function CreerVideoPage() {
   useEffect(() => {
     if (!restored.current) return;
     try {
-      localStorage.setItem(DRAFT_KEY, JSON.stringify({ title, script, channelId, avatarId, visualMode, realPercent, secondsPerVisual, avatarPercent, sceneTransitions }));
+      localStorage.setItem(DRAFT_KEY, JSON.stringify({ title, script, channelId, avatarId, visualMode, realPercent, avatarPercent, sceneTransitions }));
     } catch { /* quota / private mode */ }
-  }, [title, script, channelId, avatarId, visualMode, realPercent, secondsPerVisual, avatarPercent, sceneTransitions]);
+  }, [title, script, channelId, avatarId, visualMode, realPercent, avatarPercent, sceneTransitions]);
 
   useEffect(() => {
     fetch("/api/avatars")
@@ -89,6 +91,13 @@ export default function CreerVideoPage() {
       .then((r) => (r.ok ? r.json() : null))
       .then((rows: Channel[] | null) => { if (Array.isArray(rows)) setChannels(rows); })
       .catch(() => {});
+    // Seed the on-screen "Seconds per visual" default from the global setting, so the
+    // visible control is the single source of truth (initialized from the global, not
+    // a hardcoded 4.5 and not a stale draft). The user can still override it per run.
+    fetch("/api/settings")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((s) => { const n = Number(s?.SECONDS_PER_VISUAL); if (Number.isFinite(n) && n > 0) setSecondsPerVisual(n); })
+      .catch(() => {});
   }, []);
 
   function applyChannel(id: number | null) {
@@ -96,7 +105,8 @@ export default function CreerVideoPage() {
     const ch = channels.find((c) => c.id === id);
     if (!ch) return;
     setVisualMode(ch.visual_mode);
-    setSecondsPerVisual(ch.interval_sec);
+    // Channel no longer overrides seconds-per-visual — the on-screen control (seeded
+    // from the global setting) is the single source of truth.
     if (ch.avatar_id) setAvatarId(ch.avatar_id);
   }
 

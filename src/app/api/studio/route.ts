@@ -85,10 +85,11 @@ export async function POST(req: Request) {
   const config = {
     mode: "studio",
     visualMode: body.visualMode ?? channel?.visual_mode ?? "mix",
-    // Seconds-per-visual is no longer a per-run UI control. Resolve it here so the
-    // config always has a concrete number: explicit body → channel → global setting
-    // (Settings → Advanced → SECONDS_PER_VISUAL) → hardcoded 4.5.
-    secondsPerVisual: body.secondsPerVisual ?? channel?.interval_sec ?? (Number(getSetting("SECONDS_PER_VISUAL")) || 4.5),
+    // Seconds-per-visual has a SINGLE source: the on-screen Create Video control
+    // (itself seeded from the global SECONDS_PER_VISUAL on load). The channel no longer
+    // overrides it — that was a hidden, non-UI-editable override. Resolve to a concrete
+    // number: explicit body → global setting → hardcoded 4.5.
+    secondsPerVisual: body.secondsPerVisual ?? (Number(getSetting("SECONDS_PER_VISUAL")) || 4.5),
     avatarPercent: body.avatarPercent,
     realPercent: body.realPercent,
     aiStyle: body.aiStyle ?? channel?.ai_style ?? undefined,
