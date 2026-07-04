@@ -265,7 +265,7 @@ export default function CreerVideoPage() {
 
             <div>
               <label className="label">{tr("Intervalle par visuel (s)", "Seconds per visual")}</label>
-              <input className="input" type="number" min={1.5} max={15} step={0.5} value={secondsPerVisual}
+              <input className="input" type="number" min={1.5} max={20} step={0.5} value={secondsPerVisual}
                 onChange={(e) => { const n = Number(e.target.value); if (e.target.value !== "" && Number.isFinite(n)) setSecondsPerVisual(n); }} />
             </div>
 

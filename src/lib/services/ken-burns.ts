@@ -38,9 +38,16 @@ export function kenBurns(
   const dur = Math.max(0.5, durationSec);
   const frames = Math.max(1, Math.round(dur * fps));
 
+  // Duration-scaled zoom: the old fixed +0.0015/frame hit the 1.5 cap at ~333 frames
+  // (~11s @30fps) and then FROZE for the rest of a long beat — a ~20s still zoomed for
+  // 11s and sat static for 9s. Drive the zoom off `on` (output frame index, 0..frames-1)
+  // and spread a gentle RANGE across the WHOLE clip so it moves end-to-end at any length.
+  // RANGE≈0.18 matches the old short-beat feel (a 4s beat used to reach ~1.18).
+  const RANGE = 0.18;
+  const step = RANGE / Math.max(1, frames - 1);
   const z = zoomOut
-    ? `z='if(eq(on,1),1.5,max(zoom-0.0015,1.0))'`
-    : `z='min(zoom+0.0015,1.5)'`;
+    ? `z='max(${(1 + RANGE).toFixed(4)}-on*${step.toFixed(6)},1.0)'`
+    : `z='min(1.0+on*${step.toFixed(6)},${(1 + RANGE).toFixed(4)})'`;
   const filter =
     `scale=8000:-1,zoompan=${z}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${w}x${h}:fps=${fps},format=yuv420p`;
 

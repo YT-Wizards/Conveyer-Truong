@@ -98,6 +98,7 @@ export const SETTING_KEYS = [
   "SECONDS_PER_VISUAL",        // seconds each image/clip stays on screen (default 4.5)
   "BEAT_MIN_SEC",              // shortest beat/scene (s): sentence ends earlier than this merge into the next beat (default 3)
   "BEAT_MAX_SEC",              // hard cap on a beat/scene (s): mid-sentence cut only here (default 10)
+  "VIDEO_MIN_MOVING_FRAMES",   // reject a stock VIDEO clip with fewer distinct frames than this over the 8s probe (near-static → replaced by a moving clip / Ken-Burned still; default 8, 0 = accept any)
   "AVATAR_FREQUENCY_PERCENT",  // 0–100, % of beats where the avatar appears (default 15)
   "AVATAR_SYNC_OFFSET_MS",     // fine-tune avatar lip timing vs narration (ms); + = video later, − = earlier; 0 = off
   "REAL_RATIO_PERCENT",        // 0–100, % of b-roll from real footage vs AI (default 80). Used for "mix" mode.
@@ -350,6 +351,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   SECONDS_PER_VISUAL: "4.5",
   BEAT_MIN_SEC: "3",
   BEAT_MAX_SEC: "10",
+  VIDEO_MIN_MOVING_FRAMES: "8",
   AVATAR_FREQUENCY_PERCENT: "15",
   AVATAR_SYNC_OFFSET_MS: "0",
   REAL_RATIO_PERCENT: "50",

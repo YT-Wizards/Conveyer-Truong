@@ -1328,16 +1328,20 @@ async function materialize(
       log(runId, "debug", `Beat ${beat.index}: ${hit.provider} video rejected — ${integ.reason}`, { stage: "visual" });
       throw new Error(`unusable video (${integ.reason})`);
     }
-    // Reject frozen/degenerate clips (truncated download OR a static stock clip):
-    // `-stream_loop -1` in the compositor would otherwise loop a single frame into
-    // a freeze logged as "real video". Only reject on POSITIVE evidence (<2 moving
-    // frames); a null probe (ffmpeg missing) is accepted (fail open). Throwing lets
-    // acquireReal's loop fall through to the next passing candidate.
+    // Reject frozen AND near-static stock clips: `-stream_loop -1` in the compositor
+    // plays a barely-moving clip verbatim (no Ken Burns), so it reads on screen as a
+    // static photo sitting beside zooming stills. Reject anything under
+    // minVideoMovingFrames() distinct frames across the 8s probe (setting
+    // VIDEO_MIN_MOVING_FRAMES, default 8) so it falls through to the next candidate —
+    // a moving clip or a Ken-Burned still (both have motion). A null
+    // probe (ffmpeg missing) is still accepted (fail open). Throwing lets acquireReal's
+    // loop fall through to the next passing candidate.
     const moving = movingFrameCount(outPath);
-    if (moving !== null && moving < 2) {
+    const minMoving = minVideoMovingFrames();
+    if (moving !== null && moving < minMoving) {
       try { fs.unlinkSync(outPath); } catch {}
-      log(runId, "debug", `Beat ${beat.index}: ${hit.provider} video rejected — frozen/degenerate (movingFrames=${moving})`, { stage: "visual" });
-      throw new Error(`frozen/degenerate video (movingFrames=${moving})`);
+      log(runId, "debug", `Beat ${beat.index}: ${hit.provider} video rejected — frozen/near-static (movingFrames=${moving} < ${minMoving})`, { stage: "visual" });
+      throw new Error(`frozen/near-static video (movingFrames=${moving})`);
     }
     // Positive confirmation the freeze probe actually ran. `null` means ffmpeg/
     // mpdecimate didn't execute (binary missing/error) — the guard is silently
@@ -1555,6 +1559,32 @@ async function tryCropRecovery(
   // 4. Cropped clip wins — it replaces tmpClip so the caller's best-of-N handling is unchanged.
   try { fs.renameSync(cropped, tmpClip); } catch { try { fs.copyFileSync(cropped, tmpClip); fs.unlinkSync(cropped); } catch {} }
   return clipScore;
+}
+
+/**
+ * Minimum distinct (post-mpdecimate) frames over the 8s probe for a stock VIDEO clip
+ * to count as "moving". Below this the clip reads on screen as a static photo (real
+ * footage is used verbatim — no Ken Burns), so it's rejected and the beat falls through
+ * to a moving clip or a Ken-Burned still.
+ *
+ * Why 8: mpdecimate keeps only frames that differ enough from their predecessor. In an
+ * ffmpeg smoke test a frozen/near-static clip yielded ~1–4 distinct frames over the 8s
+ * window, while a genuinely moving clip yielded tens-to-hundreds. 8 (≈ under 1 distinct
+ * frame/sec) sits in that gap — safely above the static band, well below real motion —
+ * so it drops photo-like clips without rejecting legitimately slow pans. It's a coarse
+ * heuristic, hence tunable rather than hard-coded.
+ *
+ * Tune via the VIDEO_MIN_MOVING_FRAMES setting (no redeploy): raise it to be stricter,
+ * lower it (0) to accept any clip. A null probe (ffmpeg unavailable) still fails open.
+ */
+function minVideoMovingFrames(): number {
+  // Unset/blank → the default 8 (getSetting resolves DB→env→"" and does NOT fall back to
+  // DEFAULTS, and Number("")===0 would silently DISABLE the guard). Only an explicit
+  // numeric value overrides; "0" is the intentional "accept any clip" opt-out.
+  const raw = getSetting("VIDEO_MIN_MOVING_FRAMES").trim();
+  if (raw === "") return 8;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 8;
 }
 
 /**
