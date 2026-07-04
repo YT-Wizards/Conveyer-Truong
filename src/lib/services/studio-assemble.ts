@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { getSetting } from "../settings";
 import { resolveFfmpeg, resolveFfprobe } from "../ffmpeg-bin";
 import { log } from "../logger";
+import { masterLoudness } from "./audio-loudness";
 import type { Beat } from "./studio-plan";
 
 /**
@@ -360,6 +361,10 @@ export async function assembleStudioVideo(
     "-shortest",
     "-y", finalPath,
   ]);
+
+  // Final mastering: normalize the delivered audio to the loudness target (see
+  // audio-loudness.ts). Safe no-op when disabled or unmeasurable.
+  masterLoudness(runId, finalPath);
 
   log(runId, "success", `Final video: ${finalPath}`, { stage: "assemble" });
   return finalPath;

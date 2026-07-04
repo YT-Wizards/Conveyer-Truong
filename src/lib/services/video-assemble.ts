@@ -5,6 +5,7 @@ import { getSetting } from "../settings";
 import { resolveFfmpeg, resolveFfprobe } from "../ffmpeg-bin";
 import { log } from "../logger";
 import { pLimit } from "../plimit";
+import { masterLoudness } from "./audio-loudness";
 import type { Scene } from "./scene-split";
 import type { TtsResult } from "./tts";
 
@@ -111,6 +112,10 @@ export async function assembleVideo(
   } else {
     await concatSimple(clipInfos.map((c) => c.path), clipsDir, finalPath);
   }
+
+  // Final mastering: normalize delivered audio to the loudness target (shared with the
+  // studio pipeline so every render path lands at the same level). Safe no-op if off.
+  masterLoudness(runId, finalPath);
 
   log(runId, "success", `Final video: ${finalPath}`, { stage: "assemble" });
   return finalPath;
@@ -573,6 +578,8 @@ export async function assembleSingleShot(
   // 3. Mux the global voiceover onto the silent concat.
   const finalPath = path.join(outDir, "final.mp4");
   await muxAudioOntoVideo(silentConcat, globalAudioPath, finalPath);
+  // Final mastering: normalize delivered audio to the loudness target (shared helper).
+  masterLoudness(runId, finalPath);
   log(runId, "success", `Final video: ${finalPath}`, { stage: "assemble" });
 
   // 4. Clean up the intermediate silent concat.
