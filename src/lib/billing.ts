@@ -225,6 +225,26 @@ export function heygenSecondsToCredits(seconds: number, creditsPerMinute: number
   return (Math.max(0, seconds) / 60) * Math.max(0, creditsPerMinute);
 }
 
+/**
+ * Effective SUBSCRIPTION ALLOCATION for one run (management/accounting metric — NOT an invoice).
+ * The share of a subscription's flat monthly fee attributable to this run's usage, by pro-rata:
+ *
+ *     allocation = runCredits × (monthlyFee / quotaCredits)     [= runCredits × effective €/credit]
+ *
+ * This is an AVERAGE cost (fee spread over the plan's included quota), deliberately distinct from
+ * the run's MARGINAL cost (real added spend, often €0 under an already-paid quota). Summed over a
+ * month it equals `fee × utilization` — i.e. the full fee only at 100% quota use — so it must never
+ * replace the flat fee in the Fixed+Variable=Total reconciliation.
+ *
+ * Returns `null` (NOT 0) when the allocation is undefined — unknown/unlimited/zero quota — so the
+ * caller can render "—" and fall back to marginal instead of inventing a €0 that reads as "free".
+ * A free plan (monthlyEur = 0) with a known positive quota correctly returns 0.
+ */
+export function effectiveAllocationEur(runCredits: number, monthlyEur: number, quotaCredits: number): number | null {
+  if (!(quotaCredits > 0)) return null; // unknown/unlimited/zero quota → not allocatable
+  return Math.max(0, runCredits) * (Math.max(0, monthlyEur) / quotaCredits);
+}
+
 export interface SubView {
   plan: string;
   monthlyUsd: number;

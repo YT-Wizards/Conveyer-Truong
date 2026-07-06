@@ -16,6 +16,7 @@ vi.mock("./settings", () => ({
 import {
   elevenlabsCharsToCredits,
   heygenSecondsToCredits,
+  effectiveAllocationEur,
   subscriptionView,
   providerBillingMode,
   billingPeriod,
@@ -35,6 +36,41 @@ describe("unit → credits conversion", () => {
     expect(heygenSecondsToCredits(60, 20)).toBeCloseTo(20, 6);
     expect(heygenSecondsToCredits(30, 20)).toBeCloseTo(10, 6);
     expect(heygenSecondsToCredits(0, 20)).toBe(0);
+  });
+});
+
+describe("effectiveAllocationEur — pro-rata subscription share (2nd reporting layer)", () => {
+  it("worked example: Creator $22 / 100k, 4,500 credits → $0.99 (fee passed in plan currency)", () => {
+    // Pure math is currency-agnostic; the API passes monthlyEur (USD×fx). Here we pass 22 to
+    // reproduce the user's exact example: 22 × 4500/100000 = 0.99.
+    expect(effectiveAllocationEur(4_500, 22, 100_000)).toBeCloseTo(0.99, 6);
+  });
+  it("scales linearly with usage", () => {
+    expect(effectiveAllocationEur(9_000, 22, 100_000)).toBeCloseTo(1.98, 6);
+    expect(effectiveAllocationEur(0, 22, 100_000)).toBe(0);
+  });
+  it("free plan (fee 0) with known quota → 0, not null", () => {
+    expect(effectiveAllocationEur(5_000, 0, 10_000)).toBe(0);
+  });
+  it("unknown / unlimited / zero quota → null (not allocatable, so caller shows —)", () => {
+    expect(effectiveAllocationEur(5_000, 29, 0)).toBeNull();
+    expect(effectiveAllocationEur(5_000, 29, -1)).toBeNull();
+    expect(effectiveAllocationEur(5_000, 29, Number.NaN)).toBeNull();
+  });
+  it("overage (used > quota) keeps the STABLE plan rate — allocation exceeds the fee, by design", () => {
+    // 150k on a 100k/$22 plan → 150000 × (22/100000) = 33. Average costing at the list rate;
+    // real overage is carried separately in the Variable bucket, not here.
+    expect(effectiveAllocationEur(150_000, 22, 100_000)).toBeCloseTo(33, 6);
+  });
+  it("clamps negative usage/fee to 0", () => {
+    expect(effectiveAllocationEur(-5_000, 22, 100_000)).toBe(0);
+    expect(effectiveAllocationEur(5_000, -22, 100_000)).toBe(0);
+  });
+  it("both providers: caller sums the two shares (HeyGen Creator $29 / 200, 40 credits = $5.80)", () => {
+    const heygen = effectiveAllocationEur(40, 29, 200); // 40 × 29/200 = 5.8
+    const eleven = effectiveAllocationEur(4_500, 22, 100_000); // 0.99
+    expect(heygen).toBeCloseTo(5.8, 6);
+    expect((heygen ?? 0) + (eleven ?? 0)).toBeCloseTo(6.79, 6);
   });
 });
 

@@ -14,6 +14,11 @@ interface CostRun {
   elevenlabsCredits: number; // subscription usage — NOT billed per video
   heygenCredits: number;
   costPerMinute: number | null; // marginal ÷ min
+  // Effective subscription allocation (2nd reporting layer — mgmt metric, not an invoice).
+  // null when a used subscription provider's quota is unknown/unlimited/unconfigured → show "—".
+  subscriptionAllocEur: number | null; // pro-rata share of the monthly plan fee for this run
+  effectiveTotalEur: number | null; // marginal + subscription allocation
+  effectiveCostPerMinute: number | null; // effective total ÷ min
 }
 interface Overview {
   fixedThisPeriodEur: number;
@@ -551,9 +556,12 @@ export default function CostsPage() {
         Per-video <strong>added</strong> cost — pay-as-you-go usage only. ElevenLabs / HeyGen columns show
         <em> ≈ estimated quota credits</em> consumed, not euros: that usage is covered by your flat monthly plan above,
         not billed per video (credit conversions are approximate — see the notes on the quota cards).
+        <br />
+        <strong>Estimated video cost</strong> = Added cost + allocated share of your monthly subscription.
+        This is a management estimate, not your provider&rsquo;s invoice.
       </p>
       <div className="card" style={{ padding: 0, overflowX: "auto" }}>
-        <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 860 }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 1120 }}>
           <thead>
             <tr>
               <th style={th}>Date</th>
@@ -564,8 +572,11 @@ export default function CostsPage() {
               <th style={{ ...th, textAlign: "right" }}>HeyGen</th>
               <th style={{ ...th, textAlign: "right" }}>Gemini</th>
               <th style={{ ...th, textAlign: "right" }}>AI b-roll</th>
-              <th style={{ ...th, textAlign: "right" }}>Added</th>
+              <th style={{ ...th, textAlign: "right" }} title="Marginal cost — the real EXTRA money this video added (pay-as-you-go providers only). €0 for work covered by an already-paid subscription quota.">Added</th>
               <th style={{ ...th, textAlign: "right" }}>Added / Min</th>
+              <th style={{ ...th, textAlign: "right" }} title="Estimated share of your monthly subscription allocated to this video based on actual credit usage.">Subscription share</th>
+              <th style={{ ...th, textAlign: "right" }} title="Added cost plus the allocated share of your monthly subscription.">Estimated video cost</th>
+              <th style={{ ...th, textAlign: "right" }} title="Estimated video cost divided by the generated video duration.">Estimated cost / min</th>
             </tr>
           </thead>
           <tbody>
@@ -591,6 +602,11 @@ export default function CostsPage() {
                 <td style={numTd}>{eurFine(r.aiPaygEur)}</td>
                 <td style={{ ...numTd, fontWeight: 700 }}>{eurFine(r.marginalEur)}</td>
                 <td style={numTd}>{r.costPerMinute != null ? `${eurFine(r.costPerMinute)}/min` : "—"}</td>
+                <td style={subTd} title="Pro-rata share of your monthly subscription fee for this video's usage (management metric, not an invoice).">
+                  {r.subscriptionAllocEur != null ? eurFine(r.subscriptionAllocEur) : "—"}
+                </td>
+                <td style={{ ...numTd, fontWeight: 700 }}>{r.effectiveTotalEur != null ? eurFine(r.effectiveTotalEur) : "—"}</td>
+                <td style={numTd}>{r.effectiveCostPerMinute != null ? `${eurFine(r.effectiveCostPerMinute)}/min` : "—"}</td>
               </tr>
             ))}
           </tbody>

@@ -14,6 +14,7 @@ import {
   subscriptionView,
   elevenlabsCharsToCredits,
   heygenSecondsToCredits,
+  effectiveAllocationEur,
   elevenlabsIsFlash,
   providerBillingMode,
   providerBase,
@@ -158,6 +159,32 @@ export async function GET() {
       return { id, label: labelOf(id), configured: false, plan: null, monthlyEur: 0, quotaCredits: 0, usedCredits: 0, quotaLabel: "credits", quotaKnown: false, pct: 0, overageEur: 0 };
     });
 
+  // ── Effective subscription allocation (SECOND reporting layer — management metric, NOT an
+  // invoice; see docs). Per run: the pro-rata share of each subscription's flat monthly fee
+  // attributable to that run's usage = runCredits × (planFee / planQuota). This does NOT touch the
+  // ledger, marginalEur, or the Fixed+Variable=Total reconciliation below — it's a derived read-side
+  // number shown alongside marginal. `subscriptionAllocEur` is null when the run used a subscription
+  // provider whose quota is unknown/unlimited/unconfigured (not allocatable) → the UI shows "—" and
+  // falls back to marginal; effectiveTotal/perMinute are null in that case. ──
+  const allocPlan: Record<string, { monthlyEur: number; quotaCredits: number }> = {};
+  for (const s of subscriptions) allocPlan[s.id] = { monthlyEur: s.monthlyEur, quotaCredits: s.quotaKnown ? s.quotaCredits : 0 };
+  const runsWithEffective = runs.map((r) => {
+    let estimable = true;
+    let alloc = 0;
+    for (const [id, credits] of [["elevenlabs", r.elevenlabsCredits], ["heygen", r.heygenCredits]] as const) {
+      if (credits <= 0) continue; // this run didn't use that subscription provider
+      const plan = allocPlan[id];
+      const part = plan ? effectiveAllocationEur(credits, plan.monthlyEur, plan.quotaCredits) : null;
+      if (part == null) estimable = false; // used a provider with unknown quota → not fully allocatable
+      else alloc += part;
+    }
+    const subscriptionAllocEur = estimable ? alloc : null;
+    const effectiveTotalEur = subscriptionAllocEur == null ? null : r.marginalEur + subscriptionAllocEur;
+    const effectiveCostPerMinute =
+      effectiveTotalEur != null && r.durationSec ? effectiveTotalEur / (r.durationSec / 60) : null;
+    return { ...r, subscriptionAllocEur, effectiveTotalEur, effectiveCostPerMinute };
+  });
+
   // ── Reconciling period totals (all on the same period.startIso clock) ──
   const fixedThisPeriodEur = subscriptions.reduce((s, x) => s + (x.configured ? x.monthlyEur : 0), 0);
   const overageThisPeriodEur = subscriptions.reduce((s, x) => s + (x.configured ? x.overageEur : 0), 0);
@@ -208,5 +235,5 @@ export async function GET() {
     profiles, // current saved profiles (prefill the setup form)
   };
 
-  return NextResponse.json({ period, overview, runs, billing });
+  return NextResponse.json({ period, overview, runs: runsWithEffective, billing });
 }
