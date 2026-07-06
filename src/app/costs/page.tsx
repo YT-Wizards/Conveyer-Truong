@@ -172,8 +172,8 @@ export default function CostsPage() {
 
   // Primary reconciling cards (all this period): Total = Fixed + Variable.
   const cards: { label: string; value: string; hint?: string }[] = [
-    { label: "Fixed subscriptions / mo", value: eur(overview?.fixedThisPeriodEur), hint: "Recurring plan fees" },
-    { label: "Variable spend (this period)", value: eur(overview?.variableThisPeriodEur), hint: "Pay-as-you-go + overage" },
+    { label: "Fixed subscriptions / mo", value: eur(overview?.fixedThisPeriodEur), hint: "Your recurring monthly fees" },
+    { label: "Variable spend (this period)", value: eur(overview?.variableThisPeriodEur), hint: "Pay-as-you-go usage + overage" },
     { label: "Total this period", value: eur(overview?.totalThisPeriodEur), hint: "= Fixed + Variable" },
   ];
 
@@ -282,7 +282,12 @@ export default function CostsPage() {
           <h2 style={{ fontSize: 15, fontWeight: 700, margin: 0 }}>Billing setup</h2>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             {savedAt > 0 && !dirty && <span className="muted" style={{ fontSize: 12 }}>Saved ✓</span>}
-            <button className="btn" disabled={!dirty || saving} onClick={saveProfiles} style={{ opacity: !dirty || saving ? 0.5 : 1 }}>
+            <button
+              className="btn"
+              disabled={!dirty || saving}
+              onClick={saveProfiles}
+              style={{ opacity: !dirty || saving ? 0.45 : 1, cursor: !dirty || saving ? "default" : "pointer" }}
+            >
               {saving ? "Saving…" : "Save billing"}
             </button>
           </div>
@@ -435,8 +440,8 @@ export default function CostsPage() {
         <span>
           All-time pay-as-you-go: <strong style={{ color: "var(--fg)" }}>{eur(overview?.allTimePaygEur)}</strong>
         </span>
-        <span>
-          Blended €/min this period (incl. subscriptions):{" "}
+        <span title="Total cost this billing period ÷ total generated video minutes (includes subscription fees). Not a per-minute price you are charged.">
+          Effective cost / generated minute:{" "}
           <strong style={{ color: "var(--fg)" }}>{overview?.blendedEurPerMin != null ? eur(overview.blendedEurPerMin) : "—"}</strong>
         </span>
       </div>
@@ -460,8 +465,12 @@ export default function CostsPage() {
               <div key={s.id} className="card" style={{ padding: "14px 16px" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 }}>
                   <div style={{ fontWeight: 700, fontSize: 14 }}>{s.label}</div>
-                  <div className="muted" style={{ fontSize: 12 }}>
-                    {s.plan} · {eur(s.monthlyEur)}/mo
+                  <div
+                    className="muted"
+                    style={{ fontSize: 12 }}
+                    title="Converted from the plan's USD price at your current USD→EUR rate (Advanced settings). Not a different price."
+                  >
+                    {s.plan} · ≈{eur(s.monthlyEur)}/mo
                   </div>
                 </div>
 
