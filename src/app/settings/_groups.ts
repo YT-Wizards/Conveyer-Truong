@@ -509,7 +509,7 @@ export const ALL_GROUPS: Group[] = [
   {
     title: "Cost Monitoring Rates",
     subtitle:
-      "Per-unit prices used by the Costs page. Defaults are documented public list prices in USD, converted to EUR. Set these to YOUR actual plan rates — ElevenLabs / HeyGen / kie are plan-dependent, so adjust them to match what you're billed. The Costs page shows estimates from these numbers, not provider invoices.",
+      "Per-unit prices for PAY-AS-YOU-GO providers (Gemini, kie.ai), used by the Costs page. Defaults are documented public list prices in USD, converted to EUR — set them to YOUR actual rates. Subscription providers (ElevenLabs, HeyGen) are NOT configured here: pick your plan directly on the Costs page under “Billing setup”. The Costs page shows estimates from these numbers, not provider invoices.",
     fields: [
       {
         key: "COST_USD_TO_EUR",
@@ -518,16 +518,10 @@ export const ALL_GROUPS: Group[] = [
         examples: "e.g. 0.92",
       },
       {
-        key: "COST_ELEVENLABS_TIER",
-        label: "ElevenLabs — subscription plan",
-        desc: "Pick your ElevenLabs plan and the per-character rate is computed automatically (price ÷ included credits, multilingual_v2 = 1 credit/char; Flash/Turbo models auto-halved). Choose Custom to enter your own rate below.",
-        options: ["Free", "Starter", "Creator", "Pro", "Scale", "Business", "Custom"],
-      },
-      {
-        key: "COST_ELEVENLABS_USD_PER_1K_CHARS",
-        label: "ElevenLabs — USD per 1,000 characters (Custom)",
-        desc: "Used only when the plan above is Custom. ElevenLabs bills per character — set your plan's effective rate (monthly price ÷ included credits × 1000).",
-        examples: "Creator ≈ 0.22 · Pro ≈ 0.198 · Scale ≈ 0.165 · Business ≈ 0.12",
+        key: "BILLING_CYCLE_START_DAY",
+        label: "Billing cycle start day",
+        desc: "Day of the month (1–28, UTC) the Costs page uses as the reset point for its billing window — Fixed / Variable / quota / overage all reconcile within this period. Default 1 = plain calendar month. Set it to your provider's real reset day for more accurate quota/overage; it approximates the cycle (ElevenLabs credit rollover is not modelled).",
+        examples: "1 = calendar month · e.g. 14 if your plan resets on the 14th",
       },
       {
         key: "COST_GEMINI_IN_USD_PER_1M",
@@ -552,18 +546,6 @@ export const ALL_GROUPS: Group[] = [
         label: "kie.ai Veo — USD per video-second",
         desc: "Cost per second of generated Veo AI video.",
         examples: "e.g. 0.40",
-      },
-      {
-        key: "COST_HEYGEN_TIER",
-        label: "HeyGen — subscription plan",
-        desc: "Pick your HeyGen plan to derive the per-minute rate (~1 credit = 1 min). HeyGen credits & price vary by plan and avatar engine, so these are approximate list-price figures — verify in your dashboard, or choose Custom for your exact rate.",
-        options: ["Free", "Creator", "Team", "Custom"],
-      },
-      {
-        key: "COST_HEYGEN_USD_PER_MIN",
-        label: "HeyGen — USD per minute (Custom)",
-        desc: "Used only when the plan above is Custom. Cost per minute of generated avatar clip — set your plan's effective per-minute cost (monthly price ÷ included minutes). Default 1.50 is a typical Creator-tier estimate.",
-        examples: "Creator ≈ 1.50–1.90 · Team ≈ 3.00 · API/enterprise ≈ 0.30",
       },
     ],
   },

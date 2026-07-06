@@ -110,6 +110,80 @@ const aggregateStmt = db.prepare(
    FROM run_costs GROUP BY run_id, category`
 );
 
+const monthlyUnitsStmt = db.prepare(
+  `SELECT provider, unit_label, SUM(units) AS units
+   FROM run_costs WHERE ts >= ? AND ts < ? GROUP BY provider, unit_label`
+);
+
+/**
+ * Recorded usage (raw units, e.g. chars / clip-sec) per provider in the half-open billing
+ * window [sinceIso, untilIso) (ISO timestamps comparable to run_costs.ts). Feeds the
+ * subscription quota view on the Cost page — e.g. ElevenLabs chars this period, HeyGen
+ * clip-seconds this period. The explicit end bound makes the period a closed-open interval
+ * rather than relying on "no future rows".
+ */
+export function monthlyUnitsByProvider(sinceIso: string, untilIso: string): { provider: string; unitLabel: string; units: number }[] {
+  const rows = monthlyUnitsStmt.all(sinceIso, untilIso) as { provider: string; unit_label: string | null; units: number }[];
+  return rows.map((r) => ({ provider: String(r.provider), unitLabel: String(r.unit_label ?? ""), units: Number(r.units) || 0 }));
+}
+
+const spendByProviderStmt = db.prepare(
+  `SELECT provider, SUM(amount_eur) AS amount FROM run_costs GROUP BY provider`
+);
+
+/**
+ * All-time metered EUR per raw provider string (e.g. "elevenlabs", "gemini:...",
+ * "kie:veo", "heygen", "69labs"). Lets the Cost API compute the pay-as-you-go
+ * ("variable") total while EXCLUDING providers the user has on a subscription —
+ * which the 4 fixed buckets can't do (heygen is lumped into aiProviders).
+ */
+export function spendByProvider(): { provider: string; amountEur: number }[] {
+  return (spendByProviderStmt.all() as { provider: string; amount: number }[]).map((r) => ({
+    provider: String(r.provider),
+    amountEur: Number(r.amount) || 0,
+  }));
+}
+
+const monthlySpendByProviderStmt = db.prepare(
+  `SELECT provider, SUM(amount_eur) AS amount FROM run_costs WHERE ts >= ? AND ts < ? GROUP BY provider`
+);
+
+/**
+ * Metered EUR per raw provider in the half-open billing window [sinceIso, untilIso). Same
+ * shape as `spendByProvider()` but bounded to the period, so the Cost page's "Variable spend
+ * (this period)" shares one clock with the fixed subscription fees + quota view. The explicit
+ * end bound makes the period a closed-open interval (no reliance on "no future rows").
+ */
+export function monthlySpendByProvider(sinceIso: string, untilIso: string): { provider: string; amountEur: number }[] {
+  return (monthlySpendByProviderStmt.all(sinceIso, untilIso) as { provider: string; amount: number }[]).map((r) => ({
+    provider: String(r.provider),
+    amountEur: Number(r.amount) || 0,
+  }));
+}
+
+const spendByRunProviderStmt = db.prepare(
+  `SELECT run_id, provider, SUM(amount_eur) AS amount, SUM(units) AS units, unit_label
+   FROM run_costs GROUP BY run_id, provider, unit_label`
+);
+
+/**
+ * Per-run, per-provider metered EUR + raw units. Gives the Cost API the granularity to
+ * compute each run's MARGINAL (added) cost = Σ amount_eur over payg providers only, and to
+ * show subscription providers' usage (credits) instead of an amortized euro. The coarse
+ * `aggregateCostsByRun()` (4 category buckets) can't do this because "aiProviders" lumps a
+ * subscription provider (heygen) with payg ones (kie, 69labs).
+ */
+export function spendByRunProvider(): { runId: string; provider: string; amountEur: number; units: number; unitLabel: string }[] {
+  const rows = spendByRunProviderStmt.all() as { run_id: string; provider: string; amount: number; units: number; unit_label: string | null }[];
+  return rows.map((r) => ({
+    runId: String(r.run_id),
+    provider: String(r.provider),
+    amountEur: Number(r.amount) || 0,
+    units: Number(r.units) || 0,
+    unitLabel: String(r.unit_label ?? ""),
+  }));
+}
+
 /** run_id → per-bucket EUR totals. Runs with no metered events are absent. */
 export function aggregateCostsByRun(): Map<string, RunCostBreakdown> {
   const out = new Map<string, RunCostBreakdown>();

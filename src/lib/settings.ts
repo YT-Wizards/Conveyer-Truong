@@ -186,8 +186,10 @@ export const SETTING_KEYS = [
   //    these in Settings with their actual plan rate. See lib/pricing.ts. ──
   // USD→EUR FX used to convert provider list prices into the EUR shown on /costs.
   "COST_USD_TO_EUR",
-  // ElevenLabs TTS billed per character. Default = Creator tier ($22 / 100k credits,
-  // multilingual_v2 = 1 credit/char ≈ $0.22 / 1000 chars).
+  // DEPRECATED (kept for back-compat; no DB migration). ElevenLabs/HeyGen are now
+  // always subscription — their plan is chosen on the Costs page (BILLING_PROFILES),
+  // and their metered € is never displayed. pricing.ts still reads these to fill the
+  // (ignored) run_costs.amount_eur, but no shown number depends on them anymore.
   "COST_ELEVENLABS_USD_PER_1K_CHARS",
   // Gemini 2.5 Flash token rates (the planner/rerank/vision model). $/1M tokens.
   "COST_GEMINI_IN_USD_PER_1M",
@@ -195,17 +197,24 @@ export const SETTING_KEYS = [
   // kie.ai AI media. nano-banana = per generated image; Veo = per video-second.
   "COST_KIE_IMAGE_USD",
   "COST_KIE_VEO_USD_PER_SEC",
-  // HeyGen avatar render, per minute of generated clip.
+  // DEPRECATED (see COST_ELEVENLABS_USD_PER_1K_CHARS note). HeyGen per-minute rate.
   "COST_HEYGEN_USD_PER_MIN",
   // 69labs / Grok b-roll, per generated video. No public per-unit list price, so
   // default 0 (records the unit count but €0 amount) until the operator sets the
   // rate from their account. Fixes the old hardcoded €0 blind spot.
   "COST_LABS69_USD_PER_VIDEO",
-  // Subscription tier pickers (Variant B). Selecting a plan derives the per-unit
-  // rate automatically in pricing.ts; "Custom" falls back to the manual $ field
-  // above. Lets the operator pick their subscription instead of computing a rate.
+  // DEPRECATED subscription tier pickers — plan selection now lives solely in
+  // BILLING_PROFILES (chosen on the Costs page). Kept only so pricing.ts + existing
+  // DB rows keep resolving; removed from the Settings UI. No displayed number uses them.
   "COST_ELEVENLABS_TIER",
   "COST_HEYGEN_TIER",
+  // Per-provider billing profiles (JSON): which providers are on a subscription vs
+  // pay-as-you-go, and the chosen plan / custom monthly fee. Drives the Cost page's
+  // honest per-provider view. Not secret. See src/lib/billing.ts.
+  "BILLING_PROFILES",
+  // Day-of-month (1–28) the billing cycle resets on — the single clock for the Cost
+  // page's Fixed/Variable/quota/overage window. Default "1" = plain UTC calendar month.
+  "BILLING_CYCLE_START_DAY",
 ] as const;
 
 /** Keys whose values are secrets and should be masked when sent to the UI. */
@@ -447,6 +456,8 @@ export const DEFAULTS: Record<SettingKey, string> = {
   // manual $/min field above ($1.50 estimate).
   COST_ELEVENLABS_TIER: "Creator",
   COST_HEYGEN_TIER: "Custom",
+  BILLING_PROFILES: "{}",
+  BILLING_CYCLE_START_DAY: "1",
 };
 
 /** Write defaults for any keys that aren't already in the DB. */
