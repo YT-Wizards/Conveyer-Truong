@@ -62,6 +62,27 @@ interface ProviderHit {
   provider?: string;
 }
 
+/**
+ * Topic Pool Retrieval (P1) — per-run cache so beats sharing a `topicKey` reuse ONE provider
+ * fan-out per broaden attempt instead of each issuing its own. `pools` memoizes the gathered
+ * candidate list (usedIds-INDEPENDENT — the used-clip filter is applied at consumption) keyed by
+ * `${topicKey}|${attempt}`; storing the in-flight Promise means concurrent same-topic beats share a
+ * single fetch rather than racing N. `base` pins the canonical (pre-broaden) query per topic so
+ * every member broadens the SAME string and lands on the same cache entry. Created once per run in
+ * studio-pipeline and threaded through acquireVisual → acquireReal; read only when TOPIC_POOL=1.
+ */
+export interface TopicPool {
+  pools: Map<string, Promise<ProviderHit[]>>;
+  base: Map<string, string>;
+}
+export function createTopicPool(): TopicPool {
+  return { pools: new Map(), base: new Map() };
+}
+// A shared empty used-set for topic gathers: the cached pool must be usedIds-independent, so the
+// gather is told nothing is used and the per-beat filter runs at consumption. gatherCandidates only
+// READS this set (never mutates), so sharing one frozen instance is safe.
+const NO_USED_FILTER: ReadonlySet<string> = new Set<string>();
+
 function orientationSetting(): Orientation {
   const o = (getSetting("STOCK_FOOTAGE_ORIENTATION") || "landscape").toLowerCase();
   return o === "portrait" || o === "square" ? (o as Orientation) : "landscape";
@@ -948,7 +969,7 @@ async function gatherCandidates(
   runId: string,
   searchQuery: string,
   beatDurSec: number,
-  usedIds: Set<string>
+  usedIds: ReadonlySet<string>
 ): Promise<ProviderHit[]> {
   const names = configuredProviders().filter((n) => n !== "youtube" && PROVIDERS[n]);
   const lists = await Promise.all(
@@ -2039,11 +2060,26 @@ async function acquireReal(
   usedIds: Set<string>,
   resolution?: string,
   videoContext?: string,
-  youtubeFirst = false
+  youtubeFirst = false,
+  topicPool?: TopicPool
 ): Promise<VisualResult | null> {
   const rawText = beat.visualQuery || beat.text;
   const query = visualPromptToQuery(rawText);
   if (!query) return null;
+
+  // Topic Pool Retrieval (P1) — when enabled and this beat carries a planner topicKey, the
+  // provider fan-out is fetched ONCE per topic (per broaden attempt) and shared across every beat
+  // in the topic; per-beat vision scoring and usedIds allocation are unchanged. `baseQuery` pins
+  // the canonical pre-broaden query for the topic (first beat wins) so all members broaden the same
+  // string and hit the same cache entry. When off / no topicKey, everything below is byte-identical
+  // to the per-beat path.
+  const topicActive = topicPool != null && !!beat.topicKey && getSetting("TOPIC_POOL") === "1";
+  const topicKey = beat.topicKey;
+  let baseQuery = query;
+  if (topicActive && topicKey) {
+    if (!topicPool!.base.has(topicKey)) topicPool!.base.set(topicKey, query);
+    baseQuery = topicPool!.base.get(topicKey)!;
+  }
   // Surface when a "what is absent" clause was dropped — these phrasings pull the
   // antonym subject from stock and used to silently route the beat to AI.
   const denegated = stripNegationClauses(rawText);
@@ -2074,7 +2110,7 @@ async function acquireReal(
   const scoredPools = new Set<string>();
 
   for (let attempt = 0; attempt < 3; attempt++) {
-    const searchQuery = broadenQuery(query, attempt);
+    const searchQuery = broadenQuery(baseQuery, attempt);
     lastSearchQuery = searchQuery;
     // Skip a retry whose broadened query is byte-identical to one already tried —
     // it would re-fetch + re-score the same pool. continue (not break): a later
@@ -2087,7 +2123,23 @@ async function acquireReal(
     if (attempt > 0) {
       log(runId, "info", `Beat ${beat.index}: best real match below ${threshold}% — retry ${attempt}/2 (broader: "${searchQuery}")`, { stage: "visual" });
     }
-    const pool = await gatherCandidates(runId, searchQuery, beatDurSec, usedIds);
+    // Topic Pool: reuse the topic's shared gather (memoized in-flight per attempt), then apply the
+    // used-clip filter at consumption. Otherwise the per-beat gather (usedIds filtered inside) — today's path.
+    let pool: ProviderHit[];
+    if (topicActive && topicKey) {
+      const ck = `${topicKey}|${attempt}`;
+      let p = topicPool!.pools.get(ck);
+      if (!p) {
+        p = gatherCandidates(runId, searchQuery, beatDurSec, NO_USED_FILTER);
+        topicPool!.pools.set(ck, p);
+        log(runId, "debug", `Beat ${beat.index}: topic pool MISS "${topicKey}" attempt ${attempt} — gathering "${searchQuery}"`, { stage: "visual" });
+      } else {
+        log(runId, "debug", `Beat ${beat.index}: topic pool HIT "${topicKey}" attempt ${attempt} — reusing shared gather`, { stage: "visual" });
+      }
+      pool = (await p).filter((h) => !usedIds.has(h.dedupeId));
+    } else {
+      pool = await gatherCandidates(runId, searchQuery, beatDurSec, usedIds);
+    }
     if (pool.length === 0) continue;
 
     // Stock-impossibility (condition 3): a weak first-gather pool (no video, only
@@ -2495,7 +2547,7 @@ export async function acquireVisual(
   beat: Beat,
   outPath: string,
   usedIds: Set<string>,
-  opts: { aiStyle?: string; resolution?: string; videoContext?: string } = {}
+  opts: { aiStyle?: string; resolution?: string; videoContext?: string; topicPool?: TopicPool } = {}
 ): Promise<VisualResult> {
   const beatDurSec = Math.max(0.8, (beat.endMs - beat.startMs) / 1000);
   if (beat.source === "real") {
@@ -2524,7 +2576,7 @@ export async function acquireVisual(
         const why = archival ? "footage_kind=archival" : contemporary ? "footage_kind=contemporary (YT_PREFER)" : "legacy entity proxy";
         log(runId, "debug", `Beat ${beat.index}: YouTube-first (${why})`, { stage: "visual" });
       }
-      const real = await acquireReal(runId, beat, beatDurSec, outPath, usedIds, opts.resolution, opts.videoContext, youtubeFirst);
+      const real = await acquireReal(runId, beat, beatDurSec, outPath, usedIds, opts.resolution, opts.videoContext, youtubeFirst, opts.topicPool);
       if (real) return real;
       // Reason (poolIsWeak / exhausted-after-3-attempts) is logged inside acquireReal.
     }

@@ -57,6 +57,13 @@ export interface Beat {
   /** Planner's per-beat footage-intent (Patch 2.4a). Drives modality routing in 2.4b
    * (archival → YouTube-first); undefined → today's behavior. */
   footageKind?: "archival" | "contemporary" | "conceptual";
+  /** Topic Pool Retrieval key (P0): a canonicalized footage-intent identity shared by
+   * beats that should reuse ONE provider search. `${footageKind}::<normalized visualQuery>`.
+   * Only set on real-source visual beats; undefined otherwise. Read only when TOPIC_POOL=1;
+   * beats with the same topicKey share a gathered candidate pool. Grouping is CONSERVATIVE:
+   * exact normalized-query match (never fuzzy-merges distinct subjects), so a unique query is
+   * its own singleton topic (= today's behavior). */
+  topicKey?: string;
 }
 
 const SENTENCE_END = /[.!?]["')\]]?$/;
@@ -450,6 +457,27 @@ function shapeFootageQuery(query: string): string {
   return kept.length >= 2 ? kept.join(" ") : query;
 }
 
+/**
+ * Topic Pool Retrieval (P0) — canonical topic identity for a beat's footage search.
+ * Normalizes the visual query into a stable key so beats that would issue effectively the SAME
+ * search can be grouped and share one gathered pool: lowercase, strip punctuation, drop STOPWORDS
+ * + QUERY_FILLER, collapse whitespace. Namespaced by footageKind so archival and contemporary
+ * footage of the same subject never share a pool (they route to different sources). Word ORDER is
+ * preserved (not sorted) so "river bank" and "bank river" stay distinct. Returns undefined when no
+ * meaningful token survives (→ ungrouped singleton). CONSERVATIVE by design: only EXACT normalized
+ * matches group — never fuzzy-merges distinct subjects (the canonical floor from the design doc).
+ */
+function topicKeyFor(visualQuery: string, footageKind: Beat["footageKind"]): string | undefined {
+  const norm = visualQuery
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s&]/gu, " ")
+    .split(/\s+/)
+    .filter((w) => w.length > 1 && !STOPWORDS.has(w) && !QUERY_FILLER.has(w))
+    .join(" ")
+    .trim();
+  return norm ? `${footageKind ?? "any"}::${norm}` : undefined;
+}
+
 // ── Domain classification (Patch 2.3a) — DIAGNOSTIC ONLY ───────────────────
 // Keyword tables per domain. Resolution is PRECEDENCE-FIRST: the FIRST domain in
 // DOMAIN_ORDER with any keyword match wins (match count ignored); no match →
@@ -684,6 +712,34 @@ export async function planBeats(
     log(opts.runId, "debug", `Beat ${b.index}: domain=${b.domain ?? "generic"} footage_kind=${b.footageKind ?? "—"} (query="${b.visualQuery}")`, { stage: "plan" });
     ordinal++;
   }
+
+  // Topic Pool Retrieval (P0) — attach a canonical topicKey to each REAL visual beat so
+  // retrieval can reuse ONE provider search across beats that share it. This is observability
+  // only at plan time; the grouping is consumed by acquireReal only when TOPIC_POOL=1. AI/
+  // avatar beats and beats whose query yields no meaningful tokens stay ungrouped (singletons).
+  const topicMembers = new Map<string, number[]>();
+  for (const b of beats) {
+    if (b.layout === "avatar" || b.source !== "real") continue;
+    const key = topicKeyFor(b.visualQuery, b.footageKind);
+    if (!key) continue;
+    b.topicKey = key;
+    const arr = topicMembers.get(key) ?? [];
+    arr.push(b.index);
+    topicMembers.set(key, arr);
+  }
+  const realVisual = beats.filter((b) => b.layout !== "avatar" && b.source === "real").length;
+  const keyedBeats = [...topicMembers.values()].reduce((s, m) => s + m.length, 0);
+  const shared = [...topicMembers.values()].filter((m) => m.length > 1);
+  // Effective attempt-0 searches = distinct topics + real beats that got no key (each a singleton).
+  const effectiveSearches = topicMembers.size + (realVisual - keyedBeats);
+  const reductionPct = realVisual > 0 ? Math.round(((realVisual - effectiveSearches) / realVisual) * 100) : 0;
+  log(
+    opts.runId,
+    "info",
+    `Topic pool: ${topicMembers.size} keyed topics over ${realVisual} real beats · ${shared.length} shared (${shared.reduce((s, m) => s + m.length, 0)} beats) · est. attempt-0 search reduction ≈ ${reductionPct}%`,
+    { stage: "plan" }
+  );
+  for (const m of shared) log(opts.runId, "debug", `Topic shared by beats [${m.join(", ")}]`, { stage: "plan" });
 
   const c = { avatar: 0, split: 0, broll: 0 };
   for (const b of beats) c[b.layout]++;

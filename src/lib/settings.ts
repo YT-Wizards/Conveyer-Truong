@@ -128,6 +128,7 @@ export const SETTING_KEYS = [
   "KIE_VIDEO_MODEL",           // kie.ai video model id (Veo)
   "KIE_AI_MEDIA",              // image (force nano-banana stills — DEFAULT, Veo off) | video (force Veo) | auto (per-beat routing)
   "SMART_ASSIGN",              // 0 (positional spread) | 1 (content-aware real/AI assignment by queryType+aiMedia)
+  "TOPIC_POOL",                // 0 (off — one provider search per beat) | 1 (Topic Pool Retrieval: beats sharing a topicKey reuse ONE gathered candidate pool per attempt, cutting provider searches; per-beat vision scoring + usedIds allocation unchanged). Default 0.
   "PLAN_QUERY_TRIM",           // WI-13: 1 = strip non-depictable abstract/economic tails (e.g. "scaling energy output") from the footage query so search isn't pulled off-topic. 0 = off. Default 1.
   "YT_ROUTING",                // 0 (legacy: YouTube = end-fallback for all real beats) | 1 (entity beats → YouTube-first, generic → no YouTube)
   "YT_DEBUG",                  // 0 (off) | 1 (diagnostics: log YouTube segment/scoring metadata + save scored frames to DATA_DIR/debug_frames)
@@ -392,6 +393,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   KIE_VIDEO_MODEL: "veo3_fast",
   KIE_AI_MEDIA: "image",
   SMART_ASSIGN: "0",
+  TOPIC_POOL: "0",
   PLAN_QUERY_TRIM: "1",
   YT_ROUTING: "1",
   YT_DEBUG: "0",

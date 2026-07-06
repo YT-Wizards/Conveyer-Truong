@@ -11,7 +11,7 @@ import { checkCancelled, clearCancelled, CancelledError } from "./cancellation";
 import { APP_VERSION } from "./version";
 import { synthesizeVoiceover } from "./services/elevenlabs-voiceover";
 import { planBeats, type Beat } from "./services/studio-plan";
-import { acquireVisual } from "./services/visual-source";
+import { acquireVisual, createTopicPool } from "./services/visual-source";
 import { generateAvatarClip, type AvatarHandle } from "./services/heygen-video";
 import { assembleStudioVideo, sliceAudio, decodeToWav, type RenderBeat } from "./services/studio-assemble";
 import { recordHeygen } from "./services/cost-ledger";
@@ -170,6 +170,9 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
     const limitVisual = pLimit(visualConc);
     const limitAvatar = pLimit(avatarConc);
     const usedIds = new Set<string>();
+    // Topic Pool Retrieval (P1) — one cache per run so beats sharing a topicKey reuse a single
+    // provider gather. Passed to every acquireVisual call; a no-op unless TOPIC_POOL=1.
+    const topicPool = createTopicPool();
     // One-line topic of the whole video — passed to the footage scorer so a clip
     // must fit the overall context, not just its own sentence.
     const videoContext = script.replace(/\s+/g, " ").trim().slice(0, 400);
@@ -190,7 +193,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
         if (beat.layout !== "avatar") {
           try {
             const out = path.join(brollDir, `beat_${String(beat.index).padStart(4, "0")}.mp4`);
-            const res = await limitVisual(() => acquireVisual(runId, beat, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext }));
+            const res = await limitVisual(() => acquireVisual(runId, beat, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext, topicPool }));
             visualPath = res.path;
             actualSource.set(beat.index, res.kind === "ai" ? "ai" : "real");
           } catch (e) {
@@ -226,7 +229,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
             if (!visualPath) {
               try {
                 const out = path.join(brollDir, `beat_${String(beat.index).padStart(4, "0")}.mp4`);
-                const res = await limitVisual(() => acquireVisual(runId, { ...beat, source: beat.source }, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format }));
+                const res = await limitVisual(() => acquireVisual(runId, { ...beat, source: beat.source }, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext, topicPool }));
                 visualPath = res.path;
                 actualSource.set(beat.index, res.kind === "ai" ? "ai" : "real");
               } catch {
