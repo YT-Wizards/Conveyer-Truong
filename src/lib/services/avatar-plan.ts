@@ -1,6 +1,7 @@
 import { getSetting } from "../settings";
 import { log } from "../logger";
 import type { TranscriptSegment } from "./transcribe";
+import { callGemini } from "./gemini-models";
 
 /**
  * AVATAR MODE — layout planner.
@@ -43,7 +44,7 @@ export async function planAvatarBeats(
 
   const apiKey = getSetting("GOOGLE_API_KEY");
   if (!apiKey) throw new Error("GOOGLE_API_KEY is not set — required to plan avatar layouts.");
-  const model = getSetting("SCENE_SPLIT_MODEL") || "gemini-flash-latest";
+  const model = getSetting("SCENE_SPLIT_MODEL"); // blank/retired → live default via buildGeminiLadder
 
   const numbered = segments.map((s) => `[${s.index}] ${s.text}`).join("\n");
   const userPrompt =
@@ -59,7 +60,6 @@ export async function planAvatarBeats(
     `{"index": <int>, "layout": "avatar"|"broll"|"split", "visual_query": "<string>"}\n` +
     `No markdown, no commentary, no extra keys.`;
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const body = JSON.stringify({
     contents: [{ role: "user", parts: [{ text: userPrompt }] }],
     generationConfig: {
@@ -72,13 +72,9 @@ export async function planAvatarBeats(
 
   let parsed: { index: number; layout: string; visual_query?: string }[] = [];
   try {
-    const r = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body,
-    });
-    if (!r.ok) throw new Error(`Gemini ${r.status}: ${(await r.text()).slice(0, 200)}`);
-    const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    // Shared resilience layer (gemini-models.ts): one call, now failing over to a
+    // live model on a transient blip. On total failure the catch below defaults to split.
+    const { json: j } = await callGemini({ apiKey, model, body });
     const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
     const arr: unknown = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text);
     if (Array.isArray(arr)) {

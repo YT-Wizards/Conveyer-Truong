@@ -5,6 +5,7 @@ import { getSetting } from "../settings";
 import { getPrompt } from "../prompts";
 import { log } from "../logger";
 import { getRunDir } from "../run-paths";
+import { callGemini } from "./gemini-models";
 
 export interface Scene {
   index: number;
@@ -172,9 +173,8 @@ function enforceMaxSceneLength(scenes: Scene[]): Scene[] {
 async function splitWithGemini(systemPrompt: string, script: string): Promise<string> {
   const apiKey = getSetting("GOOGLE_API_KEY");
   if (!apiKey) throw new Error("GOOGLE_API_KEY is not set (Settings)");
-  const model = getSetting("SCENE_SPLIT_MODEL") || "gemini-flash-latest";
+  const model = getSetting("SCENE_SPLIT_MODEL"); // blank/retired → live default via buildGeminiLadder
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const body = JSON.stringify({
     systemInstruction: { parts: [{ text: systemPrompt }] },
     contents: [{ role: "user", parts: [{ text: `Script:\n\n${script}` }] }],
@@ -188,49 +188,27 @@ async function splitWithGemini(systemPrompt: string, script: string): Promise<st
     },
   });
 
-  // Retry with exponential backoff for transient errors
-  // (503 UNAVAILABLE / 429 RATE_LIMIT / 500 — common Google API blips)
-  const RETRYABLE = new Set([429, 500, 502, 503, 504]);
-  const MAX_RETRIES = 4;
-  let attempt = 0;
-  let lastErr = "";
-
-  while (attempt <= MAX_RETRIES) {
-    const resp = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body,
-    });
-    if (resp.ok) {
-      const json = (await resp.json()) as {
-        candidates?: {
-          content?: { parts?: { text?: string }[] };
-          finishReason?: string;
-        }[];
-        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; totalTokenCount?: number };
-      };
-      const cand = json.candidates?.[0];
-      const text = cand?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-      const reason = cand?.finishReason;
-      if (reason && reason !== "STOP") {
-        throw new Error(
-          `Gemini finish=${reason} (output cut off, tokens=${json.usageMetadata?.candidatesTokenCount}). Increase maxOutputTokens.`
-        );
-      }
-      if (!text) throw new Error(`Gemini: empty output (${JSON.stringify(json).slice(0, 300)})`);
-      return text;
-    }
-    const errText = (await resp.text()).slice(0, 400);
-    lastErr = `Gemini ${resp.status}: ${errText}`;
-    if (!RETRYABLE.has(resp.status) || attempt === MAX_RETRIES) {
-      throw new Error(lastErr);
-    }
-    // 1s, 2s, 4s, 8s
-    const waitMs = 1000 * Math.pow(2, attempt);
-    await new Promise((r) => setTimeout(r, waitMs));
-    attempt++;
+  // Shared resilience layer: model selection + retry/failover + error classification
+  // all live in gemini-models.ts. Preserve this call's historical budget of 5 attempts
+  // (was MAX_RETRIES=4) and its 1s/2s/4s/8s exponential backoff; now those attempts also
+  // fail over across live models instead of hammering one overloaded model.
+  const { json } = await callGemini({
+    apiKey,
+    model,
+    body,
+    maxAttempts: 5,
+    backoffMs: (n) => 1000 * Math.pow(2, n - 1), // 1s, 2s, 4s, 8s
+  });
+  const cand = json.candidates?.[0];
+  const text = cand?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+  const reason = cand?.finishReason;
+  if (reason && reason !== "STOP") {
+    throw new Error(
+      `Gemini finish=${reason} (output cut off, tokens=${json.usageMetadata?.candidatesTokenCount}). Increase maxOutputTokens.`
+    );
   }
-  throw new Error(lastErr);
+  if (!text) throw new Error(`Gemini: empty output (${JSON.stringify(json).slice(0, 300)})`);
+  return text;
 }
 
 async function splitWithClaude(systemPrompt: string, script: string): Promise<string> {
@@ -408,7 +386,7 @@ async function variateVisuals(
 ): Promise<string[]> {
   const apiKey = getSetting("GOOGLE_API_KEY");
   if (!apiKey) throw new Error("GOOGLE_API_KEY is not set");
-  const model = getSetting("SCENE_SPLIT_MODEL") || "gemini-flash-latest";
+  const model = getSetting("SCENE_SPLIT_MODEL"); // blank/retired → live default via buildGeminiLadder
 
   const sceneBlock = group
     .map(
@@ -424,7 +402,6 @@ async function variateVisuals(
     sceneBlock +
     `\n\nReturn STRICTLY a JSON array of ${group.length} strings — the new visual_prompts in order. No markdown, no commentary, no extra fields.`;
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const body = JSON.stringify({
     systemInstruction: { parts: [{ text: systemPrompt }] },
     contents: [{ role: "user", parts: [{ text: userPrompt }] }],
@@ -437,30 +414,10 @@ async function variateVisuals(
     },
   });
 
-  let resp: Response | undefined;
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    resp = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body,
-    });
-    // Transient throttle / overload — back off and retry. Even paid Gemini
-    // tiers hit brief 429s under burst (iterative dedupe fires many calls),
-    // and 503 is a common Google blip.
-    if ((resp.status === 429 || resp.status === 503) && attempt < 3) {
-      await new Promise((res) => setTimeout(res, 4000 * attempt));
-      continue;
-    }
-    break;
-  }
-  if (!resp || !resp.ok) {
-    throw new Error(
-      `Gemini ${resp?.status ?? "?"}: ${resp ? (await resp.text()).slice(0, 200) : "no response"}`
-    );
-  }
-  const json = (await resp.json()) as {
-    candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
-  };
+  // Shared resilience layer (gemini-models.ts): 3 attempts with the original 4s/8s
+  // backoff — even paid Gemini tiers hit brief 429/503 blips under the dedupe burst —
+  // now failing over across live models. Throws once the budget/live models are spent.
+  const { json } = await callGemini({ apiKey, model, body, maxAttempts: 3 });
   const text = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
   let parsed: unknown;
   try {

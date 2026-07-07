@@ -93,8 +93,8 @@ export function priceElevenlabs(chars: number): PricedUsage {
  * the same formula prices both text and vision calls correctly.
  *
  * Rates default to Gemini 2.5 Flash (the configured planner/rerank/vision
- * model). The fail-over ladder (flash-lite, 2.0-flash) is cheaper, so pricing a
- * rare fallback call at the 2.5-flash rate is a small, conservative over-count.
+ * model). The fail-over ladder (2.5-flash-lite) is cheaper, so pricing a rare
+ * fallback call at the 2.5-flash rate is a small, conservative over-count.
  */
 export function priceGeminiTokens(promptTokens: number, outputTokens: number): { amountEur: number; estimated: boolean } {
   const inUsd = (Math.max(0, promptTokens) / 1_000_000) * num("COST_GEMINI_IN_USD_PER_1M", 0.3);

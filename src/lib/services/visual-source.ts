@@ -11,6 +11,7 @@ import { animateScene } from "./img2vid";
 import { labs69Image } from "./image-gen";
 import { generateImageUrl, generateVideoUrl, downloadKie } from "./kie";
 import { recordGemini, recordKieImage, recordKieVeo, recordLabs69 } from "./cost-ledger";
+import { callGemini } from "./gemini-models";
 import {
   searchPexelsVideos,
   pickBestVideoFile,
@@ -1277,55 +1278,48 @@ async function scoreAndPick(
     if (thumb) parts.push({ inline_data: { mime_type: thumb.mime, data: thumb.data } });
   });
 
-  const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL") || "gemini-2.5-flash";
-  // gemini-2.5-flash intermittently returns an EMPTY/truncated body on multimodal
-  // calls (finishReason MAX_TOKENS) → JSON.parse("") throws "Unexpected end of JSON
-  // input". Retry a few times (with a higher output budget) before dropping to the
-  // lexical fallback — mirrors the planner's resilience so one blip ≠ instant AI.
-  let lastErr = "";
-  for (let attempt = 0; attempt < 3; attempt++) {
-    if (attempt > 0) await new Promise((r) => setTimeout(r, 1500 * attempt));
-    try {
-      const r = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ role: "user", parts }],
-            generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 8000, thinkingConfig: { thinkingBudget: 0 } },
-          }),
-        }
-      );
-      if (!r.ok) throw new Error(`Gemini ${r.status}`);
-      const j = (await r.json()) as {
-        candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
-        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-      };
-      // Cost Monitoring — vision scoring; image tokens are inside promptTokenCount.
-      // Recorded before the empty-body check so billed MAX_TOKENS retries count too.
-      recordGemini(runId, "geminiVision", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, model);
-      const cand = j.candidates?.[0];
-      const text = cand?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-      if (!text.trim()) throw new Error(`empty response (finishReason=${cand?.finishReason ?? "?"})`);
-      const arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as { i: number; score: number }[];
-      const scored = arr
-        .map((x) => ({ hit: pool[Number(x.i)], score: Number(x.score) }))
-        .filter((x) => x.hit && Number.isFinite(x.score))
-        .sort((a, b) => b.score - a.score);
-      const best = scored[0];
-      const withThumbs = thumbs.filter(Boolean).length;
-      log(runId, "debug", `Beat ${beatIndex}: scored ${pool.length} candidates (${withThumbs} with image) — best ${best ? best.score : "n/a"}/${threshold} (${best ? best.hit.provider : "—"})`, { stage: "visual" });
-      return scored.length ? scored : pool.map((h) => ({ hit: h, score: 0 }));
-    } catch (e) {
-      lastErr = (e as Error).message;
-      if (attempt < 2) {
-        log(runId, "debug", `Beat ${beatIndex}: scoring attempt ${attempt + 1}/3 failed (${lastErr.slice(0, 80)}) — retrying`, { stage: "visual" });
-      }
-    }
+  const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL");
+  const body = JSON.stringify({
+    contents: [{ role: "user", parts }],
+    generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 8000, thinkingConfig: { thinkingBudget: 0 } },
+  });
+  // Shared resilience layer (gemini-models.ts): 3 attempts with the original 1.5s/3s backoff,
+  // now failing over across live models. gemini-2.5-flash intermittently returns an EMPTY/
+  // truncated body (finishReason MAX_TOKENS) → `validate` meters cost then throws so that blip
+  // is a TRANSIENT retry, exactly as before (billed MAX_TOKENS attempts still count).
+  try {
+    const { json: j } = await callGemini({
+      apiKey,
+      model,
+      body,
+      maxAttempts: 3,
+      backoffMs: (n) => 1500 * n,
+      validate: (json, usedModel) => {
+        // Cost Monitoring — vision scoring; image tokens are inside promptTokenCount.
+        recordGemini(runId, "geminiVision", json.usageMetadata?.promptTokenCount ?? 0, json.usageMetadata?.candidatesTokenCount ?? 0, usedModel);
+        const cand = json.candidates?.[0];
+        const text = cand?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+        if (!text.trim()) throw new Error(`empty response (finishReason=${cand?.finishReason ?? "?"})`);
+        JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text); // parseability check → a bad body also retries
+      },
+      onFailure: ({ reason, nextModel }) => {
+        if (nextModel) log(runId, "debug", `Beat ${beatIndex}: scoring failed (${reason.slice(0, 80)}) — retrying`, { stage: "visual" });
+      },
+    });
+    const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+    const arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as { i: number; score: number }[];
+    const scored = arr
+      .map((x) => ({ hit: pool[Number(x.i)], score: Number(x.score) }))
+      .filter((x) => x.hit && Number.isFinite(x.score))
+      .sort((a, b) => b.score - a.score);
+    const best = scored[0];
+    const withThumbs = thumbs.filter(Boolean).length;
+    log(runId, "debug", `Beat ${beatIndex}: scored ${pool.length} candidates (${withThumbs} with image) — best ${best ? best.score : "n/a"}/${threshold} (${best ? best.hit.provider : "—"})`, { stage: "visual" });
+    return scored.length ? scored : pool.map((h) => ({ hit: h, score: 0 }));
+  } catch (e) {
+    log(runId, "warn", `Beat ${beatIndex}: scoring failed after 3 attempts (${(e as Error).message.slice(0, 80)}) — lexical fallback scoring`, { stage: "visual" });
+    return pool.map((h) => ({ hit: h, score: fallbackSemanticScore(sceneQuery, h), fallback: true })); // fail-open, non-blocking: lexical relevance instead of arbitrary acceptance
   }
-  log(runId, "warn", `Beat ${beatIndex}: scoring failed after 3 attempts (${lastErr.slice(0, 80)}) — lexical fallback scoring`, { stage: "visual" });
-  return pool.map((h) => ({ hit: h, score: fallbackSemanticScore(sceneQuery, h), fallback: true })); // fail-open, non-blocking: lexical relevance instead of arbitrary acceptance
 }
 
 /** Download/render a chosen hit into outPath as a beat clip. */
@@ -1477,22 +1471,16 @@ async function detectTextRegion(runId: string, framePath: string): Promise<"lowe
     `"full" = covers most of the frame (text card/slide); "scattered" = prominent text in BOTH top and bottom (or several areas); ` +
     `"none" = no prominent text. Choose the SINGLE best region. Return STRICTLY JSON {"region":"lower|upper|center|full|scattered|none"}. No markdown.`;
   try {
-    const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL") || "gemini-2.5-flash";
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: instr }, { inline_data: { mime_type: mime, data } }] }],
-        generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 100, thinkingConfig: { thinkingBudget: 0 } },
-      }),
+    const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL");
+    const body = JSON.stringify({
+      contents: [{ role: "user", parts: [{ text: instr }, { inline_data: { mime_type: mime, data } }] }],
+      generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 100, thinkingConfig: { thinkingBudget: 0 } },
     });
-    if (!r.ok) throw new Error(`Gemini ${r.status}`);
-    const j = (await r.json()) as {
-      candidates?: { content?: { parts?: { text?: string }[] } }[];
-      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-    };
+    // Shared resilience layer (gemini-models.ts): one attempt + one immediate failover to a live
+    // model (no backoff — this is a per-frame best-effort gate). Fails open to "none" below.
+    const { json: j, model: usedModel } = await callGemini({ apiKey, model, body, maxAttempts: 2, backoffMs: () => 0 });
     // Cost Monitoring — crop-recovery text-region localization is a vision call.
-    recordGemini(runId, "geminiVision", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, model);
+    recordGemini(runId, "geminiVision", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, usedModel);
     const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
     const reg = (JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? text) as { region?: string }).region?.trim().toLowerCase() ?? "none";
     return (["lower", "upper", "center", "full", "scattered"] as const).find((x) => x === reg) ?? "none";
@@ -1678,68 +1666,41 @@ async function rerankByTitle(
     `Score LOW (a relevant subject does NOT save it) for vlog / "I tried" / "eating" / "X for 24 hours" / review / reaction / tutorial / how-to / news / podcast / commentary formats — these carry on-screen text and talking heads. Score HIGH for pure-footage / ambient / establishing-shot channels.\n` +
     `Candidates:\n${list}\n\n` +
     `Return STRICTLY JSON [{"i":<int>,"relevance":<int>,"cleanliness":<int>}]. No markdown.`;
-  const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL") || "gemini-2.5-flash";
+  const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL");
   // Phase 1A — transient-failure resilience for the rerank early-bail. The bail is the
   // cheapest way to skip a hopeless YouTube pool BEFORE any download, but a single Gemini
-  // 503 used to disable it (→ the full download grind, e.g. the ~11-min beat-5 case). Retry
-  // the SAME model on TRANSIENT failures only (5xx / 429 / 20s timeout / network), with a
-  // jittered backoff (~1s, ~2.5s) that de-syncs the concurrent beats. Non-transient errors
-  // (4xx / bad JSON) fail open immediately. After the budget is spent we still return null —
-  // byte-identical fail-open behavior, just reached far less often. YT_RERANK_RETRIES=0
+  // 503 used to disable it (→ the full download grind, e.g. the ~11-min beat-5 case). The
+  // shared resilience layer (gemini-models.ts) retries TRANSIENT failures only (5xx / 429 /
+  // 20s timeout / network), now failing over across live models, with the original jittered
+  // backoff (~1s, ~2.5s) that de-syncs concurrent beats. Permanent errors (4xx) and bad JSON
+  // fail open immediately (return null → caller keeps the original order). YT_RERANK_RETRIES=0
   // reproduces today's single-shot exactly.
   const retries = Math.max(0, Math.min(5, Number(getSetting("YT_RERANK_RETRIES") || "2")));
-  const attempts = retries + 1;
+  const body = JSON.stringify({
+    contents: [{ role: "user", parts: [{ text: instr }] }],
+    generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 2000, thinkingConfig: { thinkingBudget: 0 } },
+  });
   let arr: { i: number; relevance: number; cleanliness: number }[] | null = null;
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    if (attempt > 0) {
-      // Non-blocking jittered backoff (yields the event loop; jitter de-syncs concurrent beats).
-      const baseMs = attempt === 1 ? 1000 : 2500;
-      await new Promise((res) => setTimeout(res, baseMs + Math.floor(Math.random() * 300)));
-    }
-    const ctrl = new AbortController();
-    const tt = setTimeout(() => ctrl.abort(), 20_000);
-    try {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: instr }] }],
-          generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 2000, thinkingConfig: { thinkingBudget: 0 } },
-        }),
-        signal: ctrl.signal,
-      });
-      if (!r.ok) {
-        // 5xx / 429 are transient → retry while budget remains; any other status fails open.
-        if ((r.status === 429 || r.status >= 500) && attempt < attempts - 1) {
-          log(runId, "debug", `Beat ${beat.index}: title-rerank Gemini ${r.status} — retry ${attempt + 1}/${retries}`, { stage: "visual" });
-          continue;
-        }
-        throw new Error(`Gemini ${r.status}`);
-      }
-      const j = (await r.json()) as {
-        candidates?: { content?: { parts?: { text?: string }[] } }[];
-        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-      };
-      // Cost Monitoring — title-rerank is a Gemini text call (billed only on a successful call).
-      recordGemini(runId, "geminiText", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, model);
-      const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-      arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as { i: number; relevance: number; cleanliness: number }[];
-      break; // parsed OK → leave the retry loop
-    } catch (e) {
-      // A 20s timeout (AbortError) or a network drop is transient → retry if budget remains.
-      // A non-transient error (bad JSON, "Gemini 4xx") falls through to fail-open.
-      const msg = (e as Error).message;
-      const isAbort = (e as Error).name === "AbortError";
-      const transient = isAbort || /fetch failed|network|ECONNRESET|ETIMEDOUT|terminated/i.test(msg);
-      if (transient && attempt < attempts - 1) {
-        log(runId, "debug", `Beat ${beat.index}: title-rerank ${isAbort ? "timeout" : "network error"} — retry ${attempt + 1}/${retries}`, { stage: "visual" });
-        continue;
-      }
-      log(runId, "debug", `Beat ${beat.index}: title-rerank failed (${msg.slice(0, 80)}) — keeping original order`, { stage: "visual" });
-      return null; // fail-open — caller keeps the original order and skips the bail (today's behavior)
-    } finally {
-      clearTimeout(tt);
-    }
+  try {
+    const { json: j, model: usedModel } = await callGemini({
+      apiKey,
+      model,
+      body,
+      maxAttempts: retries + 1,
+      timeoutMs: 20_000,
+      // Non-blocking jittered backoff (jitter de-syncs concurrent beats): ~1s, then ~2.5s.
+      backoffMs: (n) => (n === 1 ? 1000 : 2500) + Math.floor(Math.random() * 300),
+      onFailure: ({ reason, nextModel }) => {
+        if (nextModel) log(runId, "debug", `Beat ${beat.index}: title-rerank ${reason.slice(0, 40)} — retry with ${nextModel}`, { stage: "visual" });
+      },
+    });
+    // Cost Monitoring — title-rerank is a Gemini text call (billed only on a successful call).
+    recordGemini(runId, "geminiText", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, usedModel);
+    const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+    arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as { i: number; relevance: number; cleanliness: number }[];
+  } catch (e) {
+    log(runId, "debug", `Beat ${beat.index}: title-rerank failed (${(e as Error).message.slice(0, 80)}) — keeping original order`, { stage: "visual" });
+    return null; // fail-open — caller keeps the original order and skips the bail (today's behavior)
   }
   if (!arr) return null; // budget exhausted without a parsed result → fail-open
 
@@ -2327,25 +2288,16 @@ async function scoreLocalImage(
         `and contain NO readable text/letters/captions/fake labels? Any baked-in text, gibberish words, fantasy/abstract look, ` +
         `or off-topic subject must score LOW. Return STRICTLY JSON {"score":<int>}.`;
   try {
-    const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL") || "gemini-2.5-flash";
-    const r = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ role: "user", parts: [{ text: instr }, { inline_data: { mime_type: mime, data } }] }],
-          generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 500, thinkingConfig: { thinkingBudget: 0 } },
-        }),
-      }
-    );
-    if (!r.ok) throw new Error(`Gemini ${r.status}`);
-    const j = (await r.json()) as {
-      candidates?: { content?: { parts?: { text?: string }[] } }[];
-      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-    };
+    const model = getSetting("VISION_MATCH_MODEL") || getSetting("SCENE_SPLIT_MODEL");
+    const body = JSON.stringify({
+      contents: [{ role: "user", parts: [{ text: instr }, { inline_data: { mime_type: mime, data } }] }],
+      generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 500, thinkingConfig: { thinkingBudget: 0 } },
+    });
+    // Shared resilience layer (gemini-models.ts): one attempt + one immediate failover to a live
+    // model (no backoff — this is the per-frame heavy path). Fails open to score 100 below.
+    const { json: j, model: usedModel } = await callGemini({ apiKey, model, body, maxAttempts: 2, backoffMs: () => 0 });
     // Cost Monitoring — per-frame / AI-gate vision scoring (the heaviest vision path).
-    recordGemini(runId, "geminiVision", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, model);
+    recordGemini(runId, "geminiVision", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, usedModel);
     const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
     const m = JSON.parse(text.match(/\{[\s\S]*\}/)?.[0] ?? text) as { score?: number; text?: string; context_ok?: boolean; talking_head?: string };
     let s = Number.isFinite(m.score) ? Math.max(0, Math.min(100, Number(m.score))) : 100;

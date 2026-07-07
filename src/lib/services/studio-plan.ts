@@ -2,6 +2,7 @@ import { getSetting } from "../settings";
 import { log } from "../logger";
 import type { WordTiming } from "./elevenlabs-voiceover";
 import { recordGemini } from "./cost-ledger";
+import { callGemini } from "./gemini-models";
 
 /**
  * Beat planner.
@@ -264,59 +265,38 @@ function buildPlanPrompt(
 }
 
 /**
- * One Gemini planning request for a single chunk, with the original retry ladder
- * (configured model → 2.5-flash → 2.5-flash-lite, 5 attempts, 45s timeout).
- * Returns the parsed rows, or null if every attempt failed (caller then leaves
- * those beats to the keyword fallback).
+ * One Gemini planning request for a single chunk. Delegates all model
+ * selection / retry / failover to the shared {@link callGemini} helper (each
+ * live model tried once, 45s timeout, transient → back off + fail over,
+ * permanent 404/4xx → skip). Returns the parsed rows, or null if every live
+ * model failed — the caller then leaves those beats to the keyword fallback.
  */
 async function requestPlanChunk(prompt: string, runId: string, apiKey: string, model: string): Promise<GeminiQuery[] | null> {
   const body = JSON.stringify({
     contents: [{ role: "user", parts: [{ text: prompt }] }],
     generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 20000, thinkingConfig: { thinkingBudget: 0 } },
   });
-  // Cross-GENERATION fallback: a 503 "high demand" spike usually hits one model FAMILY at once,
-  // so failing over within 2.5 (flash → flash-lite) doesn't help — both are overloaded together.
-  // Adding the 2.0 family (separate capacity pool) lets a 2.5-wide spike fail over to a model that
-  // is likely still serving. 404 on an unavailable model is treated as transient → climbs onward.
-  const ladder = [...new Set([model, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.0-flash-lite"])];
-  let lastErr = "";
-  for (let attempt = 0; attempt < 5; attempt++) {
-    // Advance the ladder every attempt — never re-hit the same (possibly
-    // overloaded) model twice in a row; fail over immediately to the next pinned one.
-    const useModel = ladder[Math.min(attempt, ladder.length - 1)];
-    if (attempt > 0) await new Promise((r) => setTimeout(r, 4000 * attempt));
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${useModel}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      // 45s hard timeout: a hung Gemini request once stalled planning for minutes.
-      const ctrl = new AbortController();
-      const tt = setTimeout(() => ctrl.abort(), 45_000);
-      let r: Response;
-      try {
-        r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body, signal: ctrl.signal });
-      } catch (e) {
-        throw e instanceof Error && e.name === "AbortError" ? new Error("Gemini timeout after 45s") : e;
-      } finally {
-        clearTimeout(tt);
-      }
-      if (!r.ok) throw new Error(`Gemini ${r.status}: ${(await r.text()).slice(0, 200)}`);
-      const j = (await r.json()) as {
-        candidates?: { content?: { parts?: { text?: string }[] } }[];
-        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-      };
-      const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-      // Cost Monitoring — planner is a Gemini text call; meter real token usage.
-      recordGemini(runId, "geminiText", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, useModel);
-      return JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as GeminiQuery[];
-    } catch (e) {
-      lastErr = (e as Error).message;
-      // 404 "model no longer available" is retryable — the next attempt climbs the ladder.
-      const transient = /503|429|404|overloaded|high demand|no longer available|fetch failed|timeout/i.test(lastErr);
-      if (!transient) break;
-      log(runId, "warn", `Gemini attempt ${attempt + 1}/5 failed (${lastErr.slice(0, 100)}) — retrying`, { stage: "plan" });
-    }
+  try {
+    const { json: j, model: usedModel } = await callGemini({
+      apiKey,
+      model,
+      body,
+      timeoutMs: 45_000, // a hung Gemini request once stalled planning for minutes
+      onFailure: ({ attempt, maxAttempts, model: m, nextModel, reason, kind }) => {
+        log(runId, "warn",
+          `Gemini attempt ${attempt}/${maxAttempts} — model ${m}: ${reason.slice(0, 80)}. ${kind === "permanent" ? "Permanent error, skipping model." : "Transient error."}` +
+          (nextModel ? ` ${kind === "permanent" ? "Trying" : "Retrying with"} ${nextModel}.` : ""),
+          { stage: "plan" });
+      },
+    });
+    const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+    // Cost Monitoring — planner is a Gemini text call; meter real token usage.
+    recordGemini(runId, "geminiText", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, usedModel);
+    return JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as GeminiQuery[];
+  } catch (e) {
+    log(runId, "warn", `Gemini planner unavailable (${(e as Error).message.slice(0, 120)}) — falling back to keyword planner for those beats`, { stage: "plan" });
+    return null;
   }
-  log(runId, "warn", `Visual-query planning chunk failed (${lastErr.slice(0, 120)}) — keyword fallback for those beats`, { stage: "plan" });
-  return null;
 }
 
 /** Ask Gemini for a concrete visual search query (+ AI prompt) per beat. Best-effort. */
@@ -332,7 +312,7 @@ async function planVisualQueries(
     log(runId, "warn", "GOOGLE_API_KEY not set — using beat text as the visual query", { stage: "plan" });
     return out;
   }
-  const model = getSetting("SCENE_SPLIT_MODEL") || "gemini-2.5-flash";
+  const model = getSetting("SCENE_SPLIT_MODEL"); // blank/retired → live default via buildGeminiLadder
 
   // Plan in small chunks (PLAN_CHUNK_SIZE beats each) rather than one giant
   // request — far fewer 503s and steadier quality. `carryOver` threads the last

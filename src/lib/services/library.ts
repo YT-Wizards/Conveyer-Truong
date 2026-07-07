@@ -1,6 +1,7 @@
 import { getSetting } from "../settings";
 import { ensureTopLevelFolders, getDriveClient } from "./gdrive";
 import type { Scene } from "./scene-split";
+import { callGemini } from "./gemini-models";
 
 /**
  * Library service: lists past runs uploaded to Drive, and searches them for
@@ -231,7 +232,7 @@ export async function findSimilarClips(
   const apiKey = getSetting("GOOGLE_API_KEY");
   if (!apiKey) throw new Error("GOOGLE_API_KEY is not set — needed for AI matching");
 
-  const model = getSetting("SCENE_SPLIT_MODEL") || "gemini-flash-latest";
+  const model = getSetting("SCENE_SPLIT_MODEL"); // blank/retired → live default via buildGeminiLadder
 
   const systemPrompt = `You are matching scene clips from a video library to NEW scenes in a video we're about to generate. For each new scene, find the most visually and tonally similar clips from the library that could be reused instead of generating from scratch.
 
@@ -274,7 +275,6 @@ Rules:
     })),
   };
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const body = JSON.stringify({
     systemInstruction: { parts: [{ text: systemPrompt }] },
     contents: [{ role: "user", parts: [{ text: JSON.stringify(userPayload) }] }],
@@ -286,18 +286,9 @@ Rules:
     },
   });
 
-  const resp = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body,
-  });
-  if (!resp.ok) {
-    const err = (await resp.text()).slice(0, 400);
-    throw new Error(`Gemini ${resp.status}: ${err}`);
-  }
-  const json = (await resp.json()) as {
-    candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
-  };
+  // Shared resilience layer (gemini-models.ts): a single call, now with automatic
+  // failover to a live model on a transient blip. Throws if every live model fails.
+  const { json } = await callGemini({ apiKey, model, body });
   const text =
     json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
   if (!text) return [];
