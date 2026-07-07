@@ -8,6 +8,7 @@ import { log } from "../logger";
 import { probeDurationSafe } from "./video-assemble";
 import { synthesizeFullScript } from "./tts";
 import { recordElevenlabs } from "./cost-ledger";
+import { pLimit } from "../plimit";
 
 /**
  * ElevenLabs full-script voiceover WITH word timings.
@@ -220,6 +221,109 @@ function proportionalWords(script: string, durationSec: number): WordTiming[] {
   }));
 }
 
+// ── ElevenLabs request resilience ───────────────────────────────────────────
+// A transient ElevenLabs blip (500 service_unavailable / 503 / 429 concurrency
+// cap / network drop / timeout) used to throw on the first try and crash the
+// whole run at the voiceover stage. We now retry transient failures with
+// exponential backoff, and cap concurrent ElevenLabs requests PROCESS-WIDE so
+// several simultaneous runs don't exceed the account's per-plan concurrency
+// limit. Mirrors the Gemini resilience layer (gemini-models.ts) and the yt-dlp
+// limiter (visual-source.ts).
+
+/** Process-global ElevenLabs concurrency cap (shared across ALL concurrent runs).
+ *  Memoized; rebuilt only if the setting changes (safe: only changes between runs). */
+let elevenlabsLimit: ReturnType<typeof pLimit> | undefined;
+let elevenlabsLimitN = -1;
+function elevenlabsLimiter(): ReturnType<typeof pLimit> {
+  const n = Math.max(1, Math.min(15, Number(getSetting("ELEVENLABS_CONCURRENCY") || "2")));
+  if (!elevenlabsLimit || elevenlabsLimitN !== n) {
+    elevenlabsLimit = pLimit(n);
+    elevenlabsLimitN = n;
+  }
+  return elevenlabsLimit;
+}
+/** Requests submitted to the limiter and not yet finished. Counted SYNCHRONOUSLY at
+ *  submit time (the limiter runs its callback on a later microtask), so we can tell
+ *  up front whether a new request will have to WAIT for a slot. Diagnostic only. */
+let elevenlabsSubmitted = 0;
+/** Only log queue waits above this — sub-100ms scheduling jitter isn't worth a line. */
+const ELEVENLABS_QUEUE_LOG_MS = 100;
+
+/** A 429 (concurrency cap) or any 5xx, plus timeouts / network drops, are worth a
+ *  retry; other 4xx (bad key/voice/request, real quota-exhausted) are permanent. */
+export function isTransientElevenLabsError(message: string): boolean {
+  const status = Number(message.match(/ElevenLabs (\d{3})/)?.[1] ?? 0);
+  if (status === 429 || (status >= 500 && status <= 599)) return true;
+  if (status >= 400 && status < 500) return false;
+  return /timeout|aborted|fetch failed|network|ECONNRESET|ETIMEDOUT|terminated/i.test(message);
+}
+
+const ELEVENLABS_TIMEOUT_MS = 120_000; // voiceover synthesis is slower than a text call
+
+/** ONE /with-timestamps request, bounded by the global limiter + a hard timeout.
+ *  Throws `ElevenLabs <status>: <body>` on a non-OK response. Runs the whole
+ *  request lifecycle (incl. body read) inside the limiter slot so the slot maps
+ *  to a genuinely in-flight ElevenLabs request; backoff sleeps stay OUTSIDE it. */
+async function elevenlabsRequestOnce(url: string, body: string, apiKey: string, runId: string): Promise<TimestampsResponse> {
+  const limiter = elevenlabsLimiter();
+  // Diagnostic: distinguish "ElevenLabs is slow" from "the request was just waiting
+  // its turn". If every slot is already taken this request WILL queue — say so up
+  // front (counted synchronously so it's accurate), then report how long it actually
+  // waited once a slot frees.
+  const enqueuedAt = Date.now();
+  if (elevenlabsSubmitted >= elevenlabsLimitN) {
+    log(runId, "info", "ElevenLabs queue: waiting for available slot...", { stage: "voiceover" });
+  }
+  elevenlabsSubmitted++;
+  try {
+    return await limiter(async () => {
+      const waitedMs = Date.now() - enqueuedAt;
+      if (waitedMs >= ELEVENLABS_QUEUE_LOG_MS) {
+        log(runId, "info", `ElevenLabs queue: waited ${(waitedMs / 1000).toFixed(1)}s before sending request.`, { stage: "voiceover" });
+      }
+      const ctrl = new AbortController();
+      const tt = setTimeout(() => ctrl.abort(), ELEVENLABS_TIMEOUT_MS);
+      try {
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: { "xi-api-key": apiKey, "Content-Type": "application/json" },
+          body,
+          signal: ctrl.signal,
+        });
+        if (!resp.ok) throw new Error(`ElevenLabs ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
+        return (await resp.json()) as TimestampsResponse;
+      } catch (e) {
+        throw e instanceof Error && e.name === "AbortError" ? new Error(`ElevenLabs timeout after ${ELEVENLABS_TIMEOUT_MS / 1000}s`) : e;
+      } finally {
+        clearTimeout(tt);
+      }
+    });
+  } finally {
+    elevenlabsSubmitted--;
+  }
+}
+
+/** Retry an ElevenLabs voiceover request on TRANSIENT failures with exponential
+ *  backoff + jitter (ELEVENLABS_RETRIES attempts). Permanent errors fail fast with
+ *  the original clear message. Returns the parsed response, or throws the last error. */
+export async function elevenlabsSynthesize(url: string, body: string, apiKey: string, runId: string, label: string): Promise<TimestampsResponse> {
+  const retries = Math.max(0, Math.min(8, Number(getSetting("ELEVENLABS_RETRIES") || "3")));
+  const maxAttempts = retries + 1;
+  let lastErr = "";
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await elevenlabsRequestOnce(url, body, apiKey, runId);
+    } catch (e) {
+      lastErr = (e as Error).message;
+      if (!isTransientElevenLabsError(lastErr) || attempt === maxAttempts) throw e;
+      const backoffMs = 2000 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 400); // ~2s, 4s, 8s (+jitter)
+      log(runId, "warn", `${label} attempt ${attempt}/${maxAttempts} failed (${lastErr.slice(0, 80)}) — retrying in ${Math.round(backoffMs / 1000)}s`, { stage: "voiceover" });
+      await new Promise((r) => setTimeout(r, backoffMs));
+    }
+  }
+  throw new Error(lastErr || "ElevenLabs request failed");
+}
+
 async function synthesizeElevenLabs(
   runId: string,
   script: string,
@@ -247,22 +351,18 @@ async function synthesizeElevenLabs(
   for (let i = 0; i < chunks.length; i++) {
     const text = chunks[i].trim();
     if (!text) continue;
-    const resp = await fetch(
-      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/with-timestamps?output_format=mp3_44100_128`,
-      {
-        method: "POST",
-        headers: { "xi-api-key": apiKey, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          text,
-          model_id: model,
-          ...(Object.keys(settings).length ? { voice_settings: settings } : {}),
-        }),
-      }
-    );
-    if (!resp.ok) {
-      throw new Error(`ElevenLabs ${resp.status}: ${(await resp.text()).slice(0, 300)}`);
-    }
-    const json = (await resp.json()) as TimestampsResponse;
+    const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/with-timestamps?output_format=mp3_44100_128`;
+    const reqBody = JSON.stringify({
+      text,
+      model_id: model,
+      ...(Object.keys(settings).length ? { voice_settings: settings } : {}),
+    });
+    // Retries transient blips (500/503/429/timeout) with backoff and throttles
+    // concurrent requests process-wide — a single ElevenLabs hiccup no longer
+    // crashes the run, and simultaneous runs queue instead of tripping the plan's
+    // concurrency cap. Only the failing chunk retries, so timing/offset and cost
+    // metering (below) are untouched.
+    const json = await elevenlabsSynthesize(url, reqBody, apiKey, runId, `Voiceover chunk ${i + 1}/${chunks.length}`);
     if (!json.audio_base64) throw new Error("ElevenLabs returned no audio");
     // Cost Monitoring — billed per character of synthesized text.
     recordElevenlabs(runId, text.length);

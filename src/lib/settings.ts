@@ -92,6 +92,8 @@ export const SETTING_KEYS = [
   "VOICEOVER_PROVIDER",        // elevenlabs (direct, word-timestamps) | genaipro | 69labs | heygen | minimax
   "ELEVENLABS_VOICE_ID",       // ElevenLabs narration voice_id (the script voiceover)
   "ELEVENLABS_MODEL",          // eleven_multilingual_v2 (default) | eleven_flash_v2_5
+  "ELEVENLABS_RETRIES",        // retries for the voiceover call on TRANSIENT failures (500/503/429/timeout/network) before the run fails. Permanent 4xx (bad key/voice/quota) fail fast. attempts = retries + 1. 0 = one-shot. Default 3 (clamped 0–8).
+  "ELEVENLABS_CONCURRENCY",    // max CONCURRENT ElevenLabs voiceover requests PROCESS-WIDE (across all simultaneous runs) so several videos don't exceed the account's per-plan concurrency cap. Default 2 (clamped 1–15); raise to match your plan (≈ Free 2 / Starter 3 / Creator 5 / Pro 10).
   "GENAIPRO_API_KEY",          // GenAIPro Labs (ElevenLabs reseller) API key — async TTS task API
   "GENAIPRO_VOICE_ID",         // GenAIPro narration voice_id (from GET /labs/voices)
   "GENAIPRO_MODEL",            // ElevenLabs model name: eleven_multilingual_v2 (default) | eleven_turbo_v2_5 | eleven_flash_v2_5 | eleven_v3
@@ -357,6 +359,8 @@ export const DEFAULTS: Record<SettingKey, string> = {
   VOICEOVER_PROVIDER: "elevenlabs",
   ELEVENLABS_VOICE_ID: "",
   ELEVENLABS_MODEL: "eleven_multilingual_v2",
+  ELEVENLABS_RETRIES: "3",
+  ELEVENLABS_CONCURRENCY: "2",
   GENAIPRO_API_KEY: "",
   GENAIPRO_VOICE_ID: "",
   GENAIPRO_MODEL: "eleven_multilingual_v2",

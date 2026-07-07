@@ -78,6 +78,16 @@ export const ALL_GROUPS: Group[] = [
         options: ["eleven_multilingual_v2", "eleven_flash_v2_5"],
       },
       {
+        key: "ELEVENLABS_RETRIES",
+        desc: "How many times to retry the voiceover call when ElevenLabs returns a TRANSIENT error (500/503, 429 concurrency cap, timeout, network drop) before the run fails. Without this a single ElevenLabs blip crashes the whole video. Permanent errors (bad key/voice, exhausted quota) still fail fast. attempts = retries + 1.",
+        examples: "0 = one-shot (old behavior)  ·  3 = default  ·  max 8",
+      },
+      {
+        key: "ELEVENLABS_CONCURRENCY",
+        desc: "Max ElevenLabs voiceover requests in flight at once ACROSS ALL simultaneous videos. Running several videos at once can exceed your ElevenLabs plan's concurrent-request cap (a 429) — this queues the extra requests instead. Raise it to match your plan; server CPU is unrelated.",
+        examples: "2 = default (safe for low tiers)  ·  ≈ Free 2 / Starter 3 / Creator 5 / Pro 10",
+      },
+      {
         key: "VISUAL_MODE",
         desc: "Default visual source for a new video. `mix` blends real footage and AI; `real` is real-only; `ai` is AI-only.",
         examples: "mix  ·  real  ·  ai",
