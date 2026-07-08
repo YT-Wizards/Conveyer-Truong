@@ -52,8 +52,10 @@ export default function ParametresPage() {
         {/* Dynamic provider keys — only the selected providers' fields */}
         <ProviderAiFields provider={aiProvider} val={val} set={set} />
 
-        {/* Magnific — always visible (additional provider / fallback), independent of AI_PROVIDER */}
-        <MagnificBlock val={val} set={set} />
+        {/* Magnific settings — shown only when Magnific is the selected AI provider,
+            like every other provider. Values (MAGNIFIC_*) stay stored regardless, so
+            switching back restores them; the runtime fallback behavior is unchanged. */}
+        {aiProvider === "magnific" && <MagnificBlock val={val} set={set} />}
 
         <ProviderVoiceFields provider={voiceProvider} val={val} set={set} />
 
