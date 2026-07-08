@@ -243,6 +243,25 @@ export default function CostsPage() {
   const [overflowing, setOverflowing] = useState(false); // hide the bar when nothing to scroll
   const scrollLock = useRef(false);
 
+  // Collapsible advanced cost columns — the detailed provider breakdown (ElevenLabs,
+  // HeyGen, Gemini, AI b-roll, Added, Added/Min) is hidden by default; the user expands
+  // it on demand. Choice persisted in localStorage. Presentation only — every value,
+  // calculation, sort and filter is untouched; this just toggles which cells render.
+  const [showBreakdown, setShowBreakdown] = useState(false);
+  useEffect(() => {
+    try {
+      if (localStorage.getItem("costsShowBreakdown") === "1") setShowBreakdown(true);
+    } catch {}
+  }, []);
+  const toggleBreakdown = () =>
+    setShowBreakdown((s) => {
+      const next = !s;
+      try {
+        localStorage.setItem("costsShowBreakdown", next ? "1" : "0");
+      } catch {}
+      return next;
+    });
+
   useEffect(() => {
     const measure = () => {
       const el = tableScrollRef.current;
@@ -259,7 +278,7 @@ export default function CostsPage() {
       ro?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [filtered.length, loaded]);
+  }, [filtered.length, loaded, showBreakdown]);
 
   // Mirror horizontal scroll between the bottom bar and the table. Trackpad / drag /
   // native scroll all fire the table's onScroll, so the bar follows automatically. The
@@ -323,19 +342,23 @@ export default function CostsPage() {
     };
   }, [loaded]);
 
+  // Collapsed (7 columns at the normal ~942px page width): tighten horizontal padding,
+  // header font and letter-spacing so every header stays on ONE line (nowrap) and the
+  // table still fits with no horizontal scroll or clipped edge columns. Expanded keeps the
+  // roomier spacing (it scrolls inside the wide breakout, so it doesn't need to be compact).
   const th: React.CSSProperties = {
     textAlign: "left",
-    padding: "10px 12px",
-    fontSize: 11,
+    padding: showBreakdown ? "10px 12px" : "10px 7px",
+    fontSize: showBreakdown ? 11 : 10,
     fontWeight: 700,
-    letterSpacing: "0.04em",
+    letterSpacing: showBreakdown ? "0.04em" : "0.02em",
     textTransform: "uppercase",
     color: "var(--fg-faint)",
     borderBottom: "1px solid var(--border)",
     whiteSpace: "nowrap",
   };
   const td: React.CSSProperties = {
-    padding: "11px 12px",
+    padding: showBreakdown ? "11px 12px" : "11px 7px",
     fontSize: 13,
     color: "var(--fg)",
     borderBottom: "1px solid var(--border)",
@@ -650,10 +673,24 @@ export default function CostsPage() {
         <strong>Estimated video cost</strong> = Added cost + allocated share of your monthly subscription.
         This is a management estimate, not your provider&rsquo;s invoice.
       </p>
-      {/* The runs table breaks out wider than the 1000px dashboard container (desktop
-          only, centered on the viewport) so more columns are visible without scrolling;
-          the cards/filters/description above keep their compact readable width. */}
-      <div className="costs-table-wide">
+      {/* Disclosure — reveal/hide the detailed per-provider breakdown columns (default hidden). */}
+      <button
+        type="button"
+        onClick={toggleBreakdown}
+        className="btn-secondary"
+        aria-expanded={showBreakdown}
+        title={showBreakdown ? "Hide the detailed provider columns" : "Show ElevenLabs, HeyGen, Gemini, AI b-roll, Added and Added / Min"}
+        style={{ marginBottom: 10, fontSize: 12.5, display: "inline-flex", alignItems: "center", gap: 7, cursor: "pointer" }}
+      >
+        <span aria-hidden="true" style={{ fontSize: 10, transition: "transform 160ms ease", transform: showBreakdown ? "rotate(90deg)" : "none" }}>▶</span>
+        {showBreakdown ? "Hide cost breakdown" : "Show cost breakdown"}
+      </button>
+      {/* When the breakdown is EXPANDED the table breaks out wider than the 1000px
+          dashboard container (desktop only, centered) so the extra columns are visible;
+          when COLLAPSED the few columns fit the normal page width, so we drop the
+          breakout wrapper (and the 1120px min) to avoid excess empty space / stretching.
+          Same wrapper, reused — only its width switches with showBreakdown. */}
+      <div className={showBreakdown ? "costs-table-wide" : undefined}>
       <div
         ref={tableScrollRef}
         className="card costs-scroll-host"
@@ -661,7 +698,7 @@ export default function CostsPage() {
         onScroll={syncScroll("table")}
         onMouseDown={onDragDown}
       >
-        <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 1120 }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", minWidth: showBreakdown ? 1120 : undefined }}>
           <thead>
             <tr>
               {/* Video */}
@@ -669,14 +706,17 @@ export default function CostsPage() {
               <th style={th}>Title</th>
               <th style={th}>Status</th>
               <th style={{ ...th, textAlign: "right" }}>Duration</th>
-              {/* Usage */}
-              <th className="costs-group-sep" style={{ ...th, textAlign: "right" }}>ElevenLabs</th>
-              <th style={{ ...th, textAlign: "right" }}>HeyGen</th>
-              {/* Pay-as-you-go */}
-              <th className="costs-group-sep" style={{ ...th, textAlign: "right" }}>Gemini</th>
-              <th style={{ ...th, textAlign: "right" }}>AI b-roll</th>
-              <th style={{ ...th, textAlign: "right" }} title="Marginal cost — the real EXTRA money this video added (pay-as-you-go providers only). €0 for work covered by an already-paid subscription quota.">Added</th>
-              <th style={{ ...th, textAlign: "right" }}>Added / Min</th>
+              {/* Usage + Pay-as-you-go breakdown — hidden by default (toggle above) */}
+              {showBreakdown && (
+                <>
+                  <th className="costs-group-sep" style={{ ...th, textAlign: "right" }}>ElevenLabs</th>
+                  <th style={{ ...th, textAlign: "right" }}>HeyGen</th>
+                  <th className="costs-group-sep" style={{ ...th, textAlign: "right" }}>Gemini</th>
+                  <th style={{ ...th, textAlign: "right" }}>AI b-roll</th>
+                  <th style={{ ...th, textAlign: "right" }} title="Marginal cost — the real EXTRA money this video added (pay-as-you-go providers only). €0 for work covered by an already-paid subscription quota.">Added</th>
+                  <th style={{ ...th, textAlign: "right" }}>Added / Min</th>
+                </>
+              )}
               {/* Management */}
               <th className="costs-group-sep" style={{ ...th, textAlign: "right" }} title="Estimated share of your monthly subscription allocated to this video based on actual credit usage.">Subscription share</th>
               <th style={{ ...th, textAlign: "right" }} title="Added cost plus the allocated share of your monthly subscription.">Estimated video cost</th>
@@ -697,18 +737,21 @@ export default function CostsPage() {
                   <span className={`tag ${statusTag(r.status)}`}>{r.status}</span>
                 </td>
                 <td style={numTd}>{fmtDuration(r.durationSec)}</td>
-                {/* Usage */}
-                <td className="costs-group-sep" style={subTd} title="Subscription usage — covered by your plan, not billed per video">
-                  {fmtCredits(r.elevenlabsCredits)}
-                </td>
-                <td style={subTd} title="Subscription usage — covered by your plan, not billed per video">
-                  {fmtCredits(r.heygenCredits)}
-                </td>
-                {/* Pay-as-you-go */}
-                <td className="costs-group-sep" style={numTd}>{eurFine(r.geminiEur)}</td>
-                <td style={numTd}>{eurFine(r.aiPaygEur)}</td>
-                <td style={{ ...numTd, fontWeight: 700 }}>{eurFine(r.marginalEur)}</td>
-                <td style={numTd}>{r.costPerMinute != null ? `${eurFine(r.costPerMinute)}/min` : "—"}</td>
+                {/* Usage + Pay-as-you-go breakdown — hidden by default (toggle above) */}
+                {showBreakdown && (
+                  <>
+                    <td className="costs-group-sep" style={subTd} title="Subscription usage — covered by your plan, not billed per video">
+                      {fmtCredits(r.elevenlabsCredits)}
+                    </td>
+                    <td style={subTd} title="Subscription usage — covered by your plan, not billed per video">
+                      {fmtCredits(r.heygenCredits)}
+                    </td>
+                    <td className="costs-group-sep" style={numTd}>{eurFine(r.geminiEur)}</td>
+                    <td style={numTd}>{eurFine(r.aiPaygEur)}</td>
+                    <td style={{ ...numTd, fontWeight: 700 }}>{eurFine(r.marginalEur)}</td>
+                    <td style={numTd}>{r.costPerMinute != null ? `${eurFine(r.costPerMinute)}/min` : "—"}</td>
+                  </>
+                )}
                 {/* Management */}
                 <td className="costs-group-sep" style={subTd} title="Pro-rata share of your monthly subscription fee for this video's usage (management metric, not an invoice).">
                   {r.subscriptionAllocEur != null ? eurFine(r.subscriptionAllocEur) : "—"}
