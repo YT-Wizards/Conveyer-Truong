@@ -4,6 +4,12 @@
 
 cd "$(dirname "$0")"
 
+# A .command launched from Finder often does NOT inherit Homebrew's bin dirs on PATH,
+# so tools installed via `brew` (node, ffmpeg, ffprobe, yt-dlp) can be invisible to the
+# app even though they work in Terminal (→ "ffmpeg failed (rc=null)"). Prepend the
+# standard Homebrew locations so they're always found, however the app was launched.
+export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:$PATH"
+
 if ! command -v node >/dev/null 2>&1; then
     echo "[ERROR] Node.js is not installed."
     echo "Install Node.js 20+ from https://nodejs.org/"

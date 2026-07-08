@@ -28,6 +28,15 @@ function candidateDirs(): string[] {
     path.join(cwd, "bin"), // ffmpeg's bin copied into / shipped with the project
     path.join(cwd, "ffmpeg", "bin"), // or the whole ffmpeg folder dropped in
     path.join(DATA_DIR, "bin"), // same place yt-dlp auto-downloads to
+    // Standard macOS / Linux install locations, probed BEFORE the bare-"ffmpeg"
+    // PATH fallback. A .command double-clicked from Finder often does NOT inherit
+    // Homebrew's PATH, so an ffmpeg that works in Terminal is invisible to the app
+    // → spawn ENOENT → "ffmpeg failed (rc=null)". Checking these dirs directly finds
+    // it regardless of how the app was launched. (Non-existent on Windows → skipped.)
+    "/opt/homebrew/bin", // Apple Silicon Homebrew
+    "/usr/local/bin", // Intel Homebrew / manual installs
+    "/opt/local/bin", // MacPorts
+    "/usr/bin", // system package managers
   ];
 }
 
