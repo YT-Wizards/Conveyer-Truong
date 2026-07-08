@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 
 /** Shape returned by GET /api/costs. */
 interface CostRun {
@@ -232,6 +232,96 @@ export default function CostsPage() {
     if (!billing || !draft) return false;
     return JSON.stringify(draft) !== JSON.stringify(billing.profiles || {});
   }, [billing, draft]);
+
+  // ── Table UX (desktop-only, gated by CSS ≥768px): the whole table scrolls as one
+  // piece. A horizontal scrollbar is pinned to the BOTTOM of the viewport so it's
+  // reachable from any vertical position, and the table can be dragged (grab & pan)
+  // from anywhere. Trackpad/Shift-wheel work natively. No data changes. ──
+  const barRef = useRef<HTMLDivElement>(null);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  const [scrollW, setScrollW] = useState(0); // full table width → bottom scrollbar spacer
+  const [overflowing, setOverflowing] = useState(false); // hide the bar when nothing to scroll
+  const scrollLock = useRef(false);
+
+  useEffect(() => {
+    const measure = () => {
+      const el = tableScrollRef.current;
+      if (!el) return;
+      setScrollW(el.scrollWidth);
+      setOverflowing(el.scrollWidth > el.clientWidth + 1);
+    };
+    measure();
+    const el = tableScrollRef.current;
+    const ro = el && typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(el!);
+    window.addEventListener("resize", measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [filtered.length, loaded]);
+
+  // Mirror horizontal scroll between the bottom bar and the table. Trackpad / drag /
+  // native scroll all fire the table's onScroll, so the bar follows automatically. The
+  // lock swallows the echo event the programmatic scrollLeft assignment triggers.
+  const syncScroll = (from: "bar" | "table") => (e: React.UIEvent<HTMLDivElement>) => {
+    if (scrollLock.current) {
+      scrollLock.current = false;
+      return;
+    }
+    const target = from === "bar" ? tableScrollRef.current : barRef.current;
+    if (!target) return;
+    scrollLock.current = true;
+    target.scrollLeft = e.currentTarget.scrollLeft;
+  };
+
+  // Drag-to-pan: grab the table anywhere and drag left/right. A 4px movement threshold
+  // keeps plain clicks (the Title link) and text selection working; once past it we pan
+  // and suppress the trailing click. mousemove is a native listener so we can
+  // preventDefault (stop text selection) during the drag.
+  const drag = useRef({ active: false, startX: 0, startLeft: 0, moved: false });
+  const onDragDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = tableScrollRef.current;
+    if (e.button !== 0 || !el) return;
+    drag.current = { active: true, startX: e.clientX, startLeft: el.scrollLeft, moved: false };
+  };
+  useEffect(() => {
+    const el = tableScrollRef.current;
+    if (!el) return;
+    const onMove = (e: MouseEvent) => {
+      if (!drag.current.active) return;
+      const dx = e.clientX - drag.current.startX;
+      if (!drag.current.moved && Math.abs(dx) > 4) {
+        drag.current.moved = true;
+        el.classList.add("costs-dragging");
+      }
+      if (drag.current.moved) {
+        e.preventDefault();
+        el.scrollLeft = drag.current.startLeft - dx;
+      }
+    };
+    const onUp = () => {
+      if (!drag.current.active) return;
+      drag.current.active = false;
+      el.classList.remove("costs-dragging");
+      // leave `moved` set so the trailing click handler can cancel navigation/selection
+    };
+    const onClickCapture = (e: MouseEvent) => {
+      if (drag.current.moved) {
+        e.preventDefault();
+        e.stopPropagation();
+        drag.current.moved = false;
+      }
+    };
+    window.addEventListener("mousemove", onMove, { passive: false });
+    window.addEventListener("mouseup", onUp);
+    el.addEventListener("click", onClickCapture, true);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      el.removeEventListener("click", onClickCapture, true);
+    };
+  }, [loaded]);
 
   const th: React.CSSProperties = {
     textAlign: "left",
@@ -560,21 +650,35 @@ export default function CostsPage() {
         <strong>Estimated video cost</strong> = Added cost + allocated share of your monthly subscription.
         This is a management estimate, not your provider&rsquo;s invoice.
       </p>
-      <div className="card" style={{ padding: 0, overflowX: "auto" }}>
+      {/* The runs table breaks out wider than the 1000px dashboard container (desktop
+          only, centered on the viewport) so more columns are visible without scrolling;
+          the cards/filters/description above keep their compact readable width. */}
+      <div className="costs-table-wide">
+      <div
+        ref={tableScrollRef}
+        className="card costs-scroll-host"
+        style={{ padding: 0, overflowX: "auto" }}
+        onScroll={syncScroll("table")}
+        onMouseDown={onDragDown}
+      >
         <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 1120 }}>
           <thead>
             <tr>
+              {/* Video */}
               <th style={th}>Date</th>
               <th style={th}>Title</th>
               <th style={th}>Status</th>
               <th style={{ ...th, textAlign: "right" }}>Duration</th>
-              <th style={{ ...th, textAlign: "right" }}>ElevenLabs</th>
+              {/* Usage */}
+              <th className="costs-group-sep" style={{ ...th, textAlign: "right" }}>ElevenLabs</th>
               <th style={{ ...th, textAlign: "right" }}>HeyGen</th>
-              <th style={{ ...th, textAlign: "right" }}>Gemini</th>
+              {/* Pay-as-you-go */}
+              <th className="costs-group-sep" style={{ ...th, textAlign: "right" }}>Gemini</th>
               <th style={{ ...th, textAlign: "right" }}>AI b-roll</th>
               <th style={{ ...th, textAlign: "right" }} title="Marginal cost — the real EXTRA money this video added (pay-as-you-go providers only). €0 for work covered by an already-paid subscription quota.">Added</th>
               <th style={{ ...th, textAlign: "right" }}>Added / Min</th>
-              <th style={{ ...th, textAlign: "right" }} title="Estimated share of your monthly subscription allocated to this video based on actual credit usage.">Subscription share</th>
+              {/* Management */}
+              <th className="costs-group-sep" style={{ ...th, textAlign: "right" }} title="Estimated share of your monthly subscription allocated to this video based on actual credit usage.">Subscription share</th>
               <th style={{ ...th, textAlign: "right" }} title="Added cost plus the allocated share of your monthly subscription.">Estimated video cost</th>
               <th style={{ ...th, textAlign: "right" }} title="Estimated video cost divided by the generated video duration.">Estimated cost / min</th>
             </tr>
@@ -582,6 +686,7 @@ export default function CostsPage() {
           <tbody>
             {filtered.map((r) => (
               <tr key={r.runId} className="hover-row">
+                {/* Video */}
                 <td style={td}>{fmtDate(r.createdAt)}</td>
                 <td style={{ ...td, maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis" }}>
                   <a href={`/runs/${r.runId}`} style={{ color: "var(--fg)", textDecoration: "none" }}>
@@ -592,17 +697,20 @@ export default function CostsPage() {
                   <span className={`tag ${statusTag(r.status)}`}>{r.status}</span>
                 </td>
                 <td style={numTd}>{fmtDuration(r.durationSec)}</td>
-                <td style={subTd} title="Subscription usage — covered by your plan, not billed per video">
+                {/* Usage */}
+                <td className="costs-group-sep" style={subTd} title="Subscription usage — covered by your plan, not billed per video">
                   {fmtCredits(r.elevenlabsCredits)}
                 </td>
                 <td style={subTd} title="Subscription usage — covered by your plan, not billed per video">
                   {fmtCredits(r.heygenCredits)}
                 </td>
-                <td style={numTd}>{eurFine(r.geminiEur)}</td>
+                {/* Pay-as-you-go */}
+                <td className="costs-group-sep" style={numTd}>{eurFine(r.geminiEur)}</td>
                 <td style={numTd}>{eurFine(r.aiPaygEur)}</td>
                 <td style={{ ...numTd, fontWeight: 700 }}>{eurFine(r.marginalEur)}</td>
                 <td style={numTd}>{r.costPerMinute != null ? `${eurFine(r.costPerMinute)}/min` : "—"}</td>
-                <td style={subTd} title="Pro-rata share of your monthly subscription fee for this video's usage (management metric, not an invoice).">
+                {/* Management */}
+                <td className="costs-group-sep" style={subTd} title="Pro-rata share of your monthly subscription fee for this video's usage (management metric, not an invoice).">
                   {r.subscriptionAllocEur != null ? eurFine(r.subscriptionAllocEur) : "—"}
                 </td>
                 <td style={{ ...numTd, fontWeight: 700 }}>{r.effectiveTotalEur != null ? eurFine(r.effectiveTotalEur) : "—"}</td>
@@ -617,6 +725,18 @@ export default function CostsPage() {
             {runs.length === 0 ? "No runs with tracked costs yet." : "No runs match these filters."}
           </div>
         )}
+      </div>
+      {/* Always-reachable horizontal scrollbar: pinned to the viewport bottom (desktop
+          only; hidden on mobile and when the table already fits) and synced to the table. */}
+      <div
+        ref={barRef}
+        className="costs-hscroll"
+        onScroll={syncScroll("bar")}
+        aria-hidden="true"
+        style={{ display: overflowing ? undefined : "none" }}
+      >
+        <div style={{ width: scrollW || undefined }} />
+      </div>
       </div>
     </div>
   );
