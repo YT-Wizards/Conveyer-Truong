@@ -130,3 +130,21 @@ export function priceLabs69Video(videos: number): PricedUsage {
   const usd = Math.max(0, videos) * num("COST_LABS69_USD_PER_VIDEO", 0);
   return { amountEur: usdToEur(usd), units: videos, unitLabel: "videos", estimated: true };
 }
+
+/**
+ * Magnific AI (Mystic image / Hailuo video) — billing is credit-based with no
+ * public per-image or per-second USD list price we can map reliably, so the rate
+ * is operator-configurable and defaults to 0 (usage is still recorded and
+ * auditable; the euro stays €0 / estimated until the operator sets their rate).
+ * We do NOT invent a price.
+ */
+export function priceMagnificImage(images: number): PricedUsage {
+  const usd = Math.max(0, images) * num("COST_MAGNIFIC_IMAGE_USD", 0);
+  return { amountEur: usdToEur(usd), units: images, unitLabel: "images", estimated: true };
+}
+
+/** Magnific AI video (Hailuo) — per second of generated video; rate configurable, default 0. */
+export function priceMagnificVideo(seconds: number): PricedUsage {
+  const usd = Math.max(0, seconds) * num("COST_MAGNIFIC_VIDEO_USD_PER_SEC", 0);
+  return { amountEur: usdToEur(usd), units: seconds, unitLabel: "video-sec", estimated: true };
+}

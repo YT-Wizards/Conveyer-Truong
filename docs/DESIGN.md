@@ -159,9 +159,9 @@ Avatars / Chaînes / Jobs / Paramètres** (`_topnav.tsx`, replacing the sidebar)
 The legacy English pages (`/runs`, `/library`, `/prompts`, `/settings`, `/advanced`,
 `/avatar`) remain reachable by URL but are off the main nav.
 
-## AI provider — kie.ai (default) and 69labs (both supported)
+## AI provider — kie.ai (default), 69labs, and Magnific AI (all supported)
 
-`AI_PROVIDER` setting (`kie` | `69labs`). kie.ai (`services/kie.ts`):
+`AI_PROVIDER` setting (`kie` | `69labs` | `magnific`). kie.ai (`services/kie.ts`):
 - **nano-banana** (image) via the Jobs API: `POST /api/v1/jobs/createTask`
   `{ model:"google/nano-banana", input:{ prompt, output_format, aspect_ratio } }`
   → taskId; poll `GET /api/v1/jobs/recordInfo?taskId=` → `data.state` +
@@ -174,6 +174,38 @@ The legacy English pages (`/runs`, `/library`, `/prompts`, `/settings`, `/advanc
   `=video` → Veo (more realistic — likely how the reference avoids the "stock look"
   the operator flagged). 69labs/Grok remains the alternative engine.
 - Text→image avatar reuses nano-banana (`generateAvatarImage`) inside `ingestAvatar`.
+
+### Magnific AI (`services/magnific.ts`)
+
+One MORE AI b-roll backend — it never replaces kie/69labs. Same async envelope for
+every model: `POST /v1/ai/<model>` → `{ data:{ task_id, status } }`; poll
+`GET /v1/ai/<model>/{task_id}` → `{ data:{ status, generated:[urls] } }` until
+`status:"COMPLETED"` (`CREATED|IN_PROGRESS|COMPLETED|FAILED`). Auth header
+`x-magnific-api-key`; base `https://api.magnific.com`. Operations wired:
+- **Text→image**: **Mystic** `POST /v1/ai/mystic` `{ prompt, model, resolution, aspect_ratio }`
+  (`MAGNIFIC_IMAGE_MODEL` default `realism`, `MAGNIFIC_RESOLUTION` default `2k`) → Ken Burns.
+- **Image→image**: same Mystic endpoint + `structure_reference` (base64) — exported
+  `editMagnificImageUrl()`; documented + implemented, not currently called by the
+  text-driven b-roll pipeline.
+- **Text/image→video**: **MiniMax Hailuo 02 1080p** `POST /v1/ai/image-to-video/minimax-hailuo-02-1080p`
+  (`MAGNIFIC_VIDEO_MODEL`). Optional `first_frame_image` (base64) = image→video; 1080p
+  is a fixed **6-second** clip (assemble trims to the beat length).
+
+Selection & fallback (in `visual-source.ts` `acquireAi`): `AI_PROVIDER=magnific` makes
+Magnific the primary (honoring `KIE_AI_MEDIA` image/video/auto exactly like kie); on a
+shortfall it falls through to the universal 69labs/Grok floor. When `MAGNIFIC_ENABLED=1`
+but Magnific is NOT the chosen provider, it's also tried as a **fallback** after kie/69labs
+produce nothing, before that floor — so it's a genuine extra backend in the chain. With
+`MAGNIFIC_ENABLED=0` (or no key) the fallback is a no-op and the pipeline is byte-identical
+to before. Resilience mirrors Gemini/ElevenLabs: process-wide FIFO concurrency limiter
+(`MAGNIFIC_CONCURRENCY`), per-request 120s timeout, and a retry loop (`MAGNIFIC_RETRIES`)
+that backs off on transient 429/5xx/timeout/network and fails fast on permanent 4xx.
+Cost: `magnific:mystic` (per image) + `magnific:video` (per video-second), both `payg`,
+rate operator-configurable via `COST_MAGNIFIC_IMAGE_USD` / `COST_MAGNIFIC_VIDEO_USD_PER_SEC`
+(default 0 / estimated — Magnific bills in credits with no public per-unit USD price, so we
+record usage and never invent a euro). **Not implemented** (out of scope): TTS/voiceover,
+upscaling, relight, style-transfer, music/sound — the API offers them but the pipeline
+doesn't need them.
 
 Channel `ai_style` ("Style images IA") threads into the AI prompt via the run
 config (`aiStyle`) → `acquireVisual(..., { aiStyle })`.

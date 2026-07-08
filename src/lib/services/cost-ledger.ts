@@ -18,6 +18,8 @@ import {
   priceKieVeo,
   priceHeygen,
   priceLabs69Video,
+  priceMagnificImage,
+  priceMagnificVideo,
 } from "../pricing";
 
 const insertCost = db.prepare(
@@ -93,6 +95,16 @@ export function recordHeygen(runId: string, seconds: number): void {
 export function recordLabs69(runId: string, videos = 1): void {
   const p = priceLabs69Video(videos);
   record(runId, { provider: "69labs", category: "aiProviders", ...p });
+}
+
+export function recordMagnificImage(runId: string, images = 1): void {
+  const p = priceMagnificImage(images);
+  record(runId, { provider: "magnific:mystic", category: "aiProviders", ...p });
+}
+
+export function recordMagnificVideo(runId: string, seconds: number): void {
+  const p = priceMagnificVideo(seconds);
+  record(runId, { provider: "magnific:video", category: "aiProviders", ...p });
 }
 
 // ── Read aggregation (for /api/costs) ──

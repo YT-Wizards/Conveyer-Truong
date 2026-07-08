@@ -89,6 +89,7 @@ not in the nav.
 | **Pexels / Pixabay / Openverse / Wikimedia** | real footage + stills | `PEXELS_API_KEY`, `PIXABAY_API_KEY`, `OPENVERSE_TOKEN`, `FOOTAGE_SOURCES` |
 | **yt-dlp (YouTube)** | OPT-IN real footage (copyright risk) | `YT_DLP_ENABLED`, `YT_DLP_PATH` |
 | **69labs (Grok)** | AI b-roll | `LABS69_API_KEY` |
+| **Magnific AI** | AI b-roll (Mystic image + Ken Burns / Hailuo video) — extra backend + fallback | `MAGNIFIC_API_KEY`, `MAGNIFIC_ENABLED` |
 
 HeyGen v1/v2 API (supported through 2026-10-31): `X-Api-Key` header; upload asset
 (raw binary) → `image_key`/audio `id`; `/v2/video/generate` with `voice.type:"audio"`

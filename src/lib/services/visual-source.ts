@@ -10,7 +10,8 @@ import { kenBurns } from "./ken-burns";
 import { animateScene } from "./img2vid";
 import { labs69Image } from "./image-gen";
 import { generateImageUrl, generateVideoUrl, downloadKie } from "./kie";
-import { recordGemini, recordKieImage, recordKieVeo, recordLabs69 } from "./cost-ledger";
+import { generateMagnificImageUrl, generateMagnificVideoUrl, downloadMagnific, magnificConfigured } from "./magnific";
+import { recordGemini, recordKieImage, recordKieVeo, recordLabs69, recordMagnificImage, recordMagnificVideo } from "./cost-ledger";
 import { callGemini } from "./gemini-models";
 import {
   searchPexelsVideos,
@@ -2370,6 +2371,74 @@ async function acquireAi(
   // scene can't loop forever (then the best of the attempts is kept).
   const maxAttempts = Math.max(1, Math.min(8, Number(getSetting("AI_REGEN_ATTEMPTS") || "5")));
 
+  // Magnific AI — one more AI b-roll backend (Mystic images + Ken Burns, or Hailuo
+  // video). Used both as the CHOSEN provider (AI_PROVIDER=magnific) and, when
+  // enabled, as a fallback for the other engines. Mirrors the kie branch exactly:
+  // honors the image/video/auto media mode and runs the same scoring/regen loop.
+  // Returns null if it produced nothing (caller falls through); never throws.
+  const tryMagnific = async (): Promise<VisualResult | null> => {
+    const { media, reason } = resolveAiMedia(beat);
+    log(runId, "debug", `Beat ${beat.index}: Magnific media = ${media} (reason=${reason})`, { stage: "visual" });
+    if (media === "video") {
+      try {
+        log(runId, "info", `Beat ${beat.index}: Magnific video generation started (Hailuo)`, { stage: "visual" });
+        const url = await generateMagnificVideoUrl(runId, buildPrompt(""), aspect, Math.ceil(beatDurSec));
+        await downloadMagnific(url, outPath);
+        recordMagnificVideo(runId, 6); // Cost Monitoring — Hailuo 1080p renders a fixed 6s clip
+        log(runId, "info", `Beat ${beat.index}: Magnific video generation completed (Hailuo)`, { stage: "visual" });
+        return { path: outPath, kind: "ai", provider: "magnific:video" };
+      } catch (e) {
+        log(runId, "warn", `Beat ${beat.index}: Magnific video failed (${(e as Error).message.slice(0, 160)}) — trying Magnific image`, { stage: "visual" });
+        // fall through to the Mystic image path below
+      }
+    }
+    let best: { path: string; score: number } | null = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const tmpImg = path.join(os.tmpdir(), `mag_${runId.slice(0, 8)}_${beat.index}_${attempt}.png`);
+      try {
+        const url = await generateMagnificImageUrl(runId, buildPrompt(VARIANTS[attempt % VARIANTS.length]), aspect);
+        await downloadMagnific(url, tmpImg);
+        recordMagnificImage(runId); // Cost Monitoring — every generated image is billed (incl. regens)
+      } catch (e) {
+        log(runId, "debug", `Beat ${beat.index}: Magnific image gen failed (${(e as Error).message.slice(0, 80)})`, { stage: "visual" });
+        if (attempt < maxAttempts - 1) await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+        continue;
+      }
+      const score = maxAttempts === 1 ? 100 : await scoreLocalImage(runId, beat.index, gateQuery, beat.text, videoContext, tmpImg);
+      if (!best || score > best.score) {
+        if (best) { try { fs.unlinkSync(best.path); } catch {} }
+        best = { path: tmpImg, score };
+      } else {
+        try { fs.unlinkSync(tmpImg); } catch {}
+      }
+      if (score >= threshold) break;
+      if (attempt < maxAttempts - 1) {
+        log(runId, "info", `Beat ${beat.index}: Magnific image scored ${score}% (<${threshold}) — regenerating ${attempt + 1}/${maxAttempts - 1}`, { stage: "visual" });
+      }
+    }
+    if (best) {
+      kenBurns(best.path, outPath, beatDurSec, beat.index % 2 === 1, resolution);
+      try { fs.unlinkSync(best.path); } catch {}
+      log(runId, "info", `Beat ${beat.index}: AI still via Magnific/Mystic + Ken Burns — match ${best.score}%`, { stage: "visual" });
+      return { path: outPath, kind: "ai", provider: "magnific:mystic" };
+    }
+    return null;
+  };
+
+  if (provider === "magnific") {
+    if (magnificConfigured()) {
+      const r = await tryMagnific();
+      if (r) return r;
+      // Magnific produced nothing — don't lose the beat; fall through to the
+      // universal 69labs/Grok floor below (throws only if that also fails).
+      log(runId, "warn", `Beat ${beat.index}: Magnific produced nothing after ${maxAttempts} attempts — falling back to 69labs/Grok`, { stage: "visual" });
+    } else {
+      // Magnific is the chosen provider but disabled (MAGNIFIC_ENABLED=0) or has no
+      // key — skip it immediately (no wasted retries/backoff) and drop to the floor.
+      log(runId, "warn", `Beat ${beat.index}: Magnific selected but disabled or unconfigured — falling back to 69labs/Grok`, { stage: "visual" });
+    }
+  }
+
   if (provider === "kie") {
     const { media, reason } = resolveAiMedia(beat);
     log(runId, "debug", `Beat ${beat.index}: AI media = ${media} (reason=${reason})`, { stage: "visual" });
@@ -2472,6 +2541,17 @@ async function acquireAi(
       log(runId, "warn", `Beat ${beat.index}: 69labs image produced nothing after ${maxAttempts} attempts — falling back to 69labs video`, { stage: "visual" });
       // fall through to the Grok video engine below
     }
+  }
+
+  // Magnific fallback — when it's ENABLED but not the chosen provider, try it
+  // before the universal 69labs/Grok floor so a kie/69labs shortfall still gets a
+  // second real AI backend. No-op (byte-identical pipeline) when Magnific is
+  // disabled or unconfigured, so it never changes behavior unless switched on.
+  if (provider !== "magnific" && magnificConfigured()) {
+    log(runId, "info", `Beat ${beat.index}: ${provider} produced nothing — falling back to Magnific`, { stage: "visual" });
+    const r = await tryMagnific();
+    if (r) return r;
+    log(runId, "warn", `Beat ${beat.index}: Magnific fallback produced nothing — falling back to 69labs/Grok`, { stage: "visual" });
   }
 
   // 69labs / Grok text-to-video (reuses the existing engine + retries).

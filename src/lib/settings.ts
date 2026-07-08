@@ -129,6 +129,15 @@ export const SETTING_KEYS = [
   "KIE_IMAGE_MODEL",           // kie.ai image model id (nano-banana)
   "KIE_VIDEO_MODEL",           // kie.ai video model id (Veo)
   "KIE_AI_MEDIA",              // image (force nano-banana stills — DEFAULT, Veo off) | video (force Veo) | auto (per-beat routing)
+  // Magnific AI — one more AI b-roll backend (Mystic image + Ken Burns, or Hailuo video).
+  // Selectable as AI_PROVIDER=magnific; when ENABLED it also acts as a fallback for kie/69labs.
+  "MAGNIFIC_API_KEY",          // Magnific AI API key (x-magnific-api-key)
+  "MAGNIFIC_ENABLED",          // 1 (available as provider + fallback) | 0 (never used) — DEFAULT 1
+  "MAGNIFIC_IMAGE_MODEL",      // Mystic model id: zen | flexible | fluid | realism (DEFAULT) | super_real | editorial_portraits
+  "MAGNIFIC_VIDEO_MODEL",      // Hailuo image-to-video model path segment (DEFAULT minimax-hailuo-02-1080p)
+  "MAGNIFIC_RESOLUTION",       // Mystic resolution: 1k | 2k (DEFAULT) | 4k
+  "MAGNIFIC_RETRIES",          // retries on TRANSIENT Magnific failures (429/5xx/timeout/network) before failing over. Permanent 4xx fail fast. Default 3 (clamped 0–8).
+  "MAGNIFIC_CONCURRENCY",      // max CONCURRENT Magnific requests PROCESS-WIDE (across all runs). Default 2 (clamped 1–15).
   "SMART_ASSIGN",              // 0 (positional spread) | 1 (content-aware real/AI assignment by queryType+aiMedia)
   "TOPIC_POOL",                // 0 (off — one provider search per beat) | 1 (Topic Pool Retrieval: beats sharing a topicKey reuse ONE gathered candidate pool per attempt, cutting provider searches; per-beat vision scoring + usedIds allocation unchanged). Default 0.
   "PLAN_QUERY_TRIM",           // WI-13: 1 = strip non-depictable abstract/economic tails (e.g. "scaling energy output") from the footage query so search isn't pulled off-topic. 0 = off. Default 1.
@@ -206,6 +215,10 @@ export const SETTING_KEYS = [
   // default 0 (records the unit count but €0 amount) until the operator sets the
   // rate from their account. Fixes the old hardcoded €0 blind spot.
   "COST_LABS69_USD_PER_VIDEO",
+  // Magnific AI — credit-based billing with no public per-unit USD rate, so both
+  // default 0 (unit count recorded, €0/estimated) until the operator sets a rate.
+  "COST_MAGNIFIC_IMAGE_USD",
+  "COST_MAGNIFIC_VIDEO_USD_PER_SEC",
   // DEPRECATED subscription tier pickers — plan selection now lives solely in
   // BILLING_PROFILES (chosen on the Costs page). Kept only so pricing.ts + existing
   // DB rows keep resolving; removed from the Settings UI. No displayed number uses them.
@@ -396,6 +409,13 @@ export const DEFAULTS: Record<SettingKey, string> = {
   KIE_IMAGE_MODEL: "google/nano-banana",
   KIE_VIDEO_MODEL: "veo3_fast",
   KIE_AI_MEDIA: "image",
+  MAGNIFIC_API_KEY: "",
+  MAGNIFIC_ENABLED: "1",
+  MAGNIFIC_IMAGE_MODEL: "realism",
+  MAGNIFIC_VIDEO_MODEL: "minimax-hailuo-02-1080p",
+  MAGNIFIC_RESOLUTION: "2k",
+  MAGNIFIC_RETRIES: "3",
+  MAGNIFIC_CONCURRENCY: "2",
   SMART_ASSIGN: "0",
   TOPIC_POOL: "0",
   PLAN_QUERY_TRIM: "1",
@@ -457,6 +477,8 @@ export const DEFAULTS: Record<SettingKey, string> = {
   COST_HEYGEN_USD_PER_MIN: "1.90",
   // 69labs / Grok — default 0 until the operator sets their account rate.
   COST_LABS69_USD_PER_VIDEO: "0",
+  COST_MAGNIFIC_IMAGE_USD: "0",
+  COST_MAGNIFIC_VIDEO_USD_PER_SEC: "0",
   // ElevenLabs tier default = Creator → $0.22/1k (matches the manual default, so
   // behavior is unchanged out of the box). HeyGen defaults to Custom = use the
   // manual $/min field above ($1.50 estimate).

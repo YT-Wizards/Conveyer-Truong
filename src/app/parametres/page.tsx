@@ -5,6 +5,7 @@ import { AI_PROVIDERS, VOICE_PROVIDERS } from "@/lib/providers";
 import { useSettings } from "./_components/useSettings";
 import { SettingsField } from "./_components/SettingsField";
 import { ProviderAiFields } from "./_components/ProviderAiFields";
+import { MagnificBlock } from "./_components/MagnificBlock";
 import { ProviderVoiceFields } from "./_components/ProviderVoiceFields";
 import { FootageSources } from "./_components/FootageSources";
 import { AdvancedSection } from "./_components/AdvancedSection";
@@ -50,6 +51,10 @@ export default function ParametresPage() {
 
         {/* Dynamic provider keys — only the selected providers' fields */}
         <ProviderAiFields provider={aiProvider} val={val} set={set} />
+
+        {/* Magnific — always visible (additional provider / fallback), independent of AI_PROVIDER */}
+        <MagnificBlock val={val} set={set} />
+
         <ProviderVoiceFields provider={voiceProvider} val={val} set={set} />
 
         {/* Avatar (HeyGen) — face engine; the API key is always needed for the avatar. The
@@ -78,8 +83,8 @@ export default function ParametresPage() {
             </select>
             <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
               {tr(
-                "S'applique au fournisseur IA choisi (kie.ai ou 69labs). Par défaut : images seulement (le moins cher). Auto = mélange photos + vidéo selon le plan. Vidéo = tout en vidéo (le plus cher).",
-                "Applies to the chosen AI provider (kie.ai or 69labs). Default: images only (cheapest). Auto = mix of photos + video per shot. Video = all video (priciest)."
+                "S'applique au fournisseur IA choisi (kie.ai, 69labs ou Magnific). Par défaut : images seulement (le moins cher). Auto = mélange photos + vidéo selon le plan. Vidéo = tout en vidéo (le plus cher).",
+                "Applies to the chosen AI provider (kie.ai, 69labs or Magnific). Default: images only (cheapest). Auto = mix of photos + video per shot. Video = all video (priciest)."
               )}
             </div>
           </div>

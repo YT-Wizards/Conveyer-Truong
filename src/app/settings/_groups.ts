@@ -557,6 +557,18 @@ export const ALL_GROUPS: Group[] = [
         desc: "Cost per second of generated Veo AI video.",
         examples: "e.g. 0.40",
       },
+      {
+        key: "COST_MAGNIFIC_IMAGE_USD",
+        label: "Magnific (Mystic) — USD per image",
+        desc: "Cost per generated Magnific AI still (counts every regeneration attempt). Magnific bills in credits with no public per-image USD price — default 0 records usage at €0 until you set your rate.",
+        examples: "e.g. 0.02",
+      },
+      {
+        key: "COST_MAGNIFIC_VIDEO_USD_PER_SEC",
+        label: "Magnific (Hailuo) — USD per video-second",
+        desc: "Cost per second of generated Magnific AI video (Hailuo renders fixed 6s clips). Default 0 until you set your credit-based rate.",
+        examples: "e.g. 0.10",
+      },
     ],
   },
 ];

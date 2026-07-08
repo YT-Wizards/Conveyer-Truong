@@ -35,6 +35,7 @@ export const COST_PROVIDERS: CostProviderMeta[] = [
   { id: "gemini", label: "Google Gemini", apiKeySetting: "GOOGLE_API_KEY", billingType: "payg" },
   { id: "kie", label: "kie.ai", apiKeySetting: "KIE_API_KEY", billingType: "payg" },
   { id: "69labs", label: "69labs", apiKeySetting: "LABS69_API_KEY", billingType: "payg" },
+  { id: "magnific", label: "Magnific AI", apiKeySetting: "MAGNIFIC_API_KEY", billingType: "payg" },
   { id: "minimax", label: "MiniMax", apiKeySetting: "MINIMAX_API_KEY", billingType: "payg" },
   { id: "groq", label: "Groq", apiKeySetting: "GROQ_API_KEY", billingType: "payg" },
   { id: "genaipro", label: "GenAIPro", apiKeySetting: "GENAIPRO_API_KEY", billingType: "payg" },

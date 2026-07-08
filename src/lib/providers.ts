@@ -43,7 +43,7 @@ export function providerVoiceLabel(id: string | null | undefined): string {
   return `${voiceProviderMeta(id).label} Voice ID`;
 }
 
-export type AiProviderId = "kie" | "69labs";
+export type AiProviderId = "kie" | "69labs" | "magnific";
 
 export interface AiProviderMeta {
   id: AiProviderId;
@@ -54,6 +54,7 @@ export interface AiProviderMeta {
 export const AI_PROVIDERS: AiProviderMeta[] = [
   { id: "kie", selectLabel: "kie.ai (nano-banana / Veo)", apiKey: "KIE_API_KEY" },
   { id: "69labs", selectLabel: "69labs (Grok)", apiKey: "LABS69_API_KEY" },
+  { id: "magnific", selectLabel: "Magnific AI (Mystic / Hailuo)", apiKey: "MAGNIFIC_API_KEY" },
 ];
 
 export function aiProviderMeta(id: string | null | undefined): AiProviderMeta {
