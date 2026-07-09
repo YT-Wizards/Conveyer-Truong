@@ -1,11 +1,28 @@
 import { NextResponse } from "next/server";
 import path from "node:path";
 import fs from "node:fs";
+import { Readable } from "node:stream";
 import db from "@/lib/db";
 import { ensureInit } from "@/lib/init";
 import { getRunDir } from "@/lib/run-paths";
 
+// This route serves file bytes via node:fs streams, so it must run on the Node
+// runtime (also the default for route handlers — pinned here for clarity/safety).
+export const runtime = "nodejs";
+
 const getRun = db.prepare("SELECT id, title, folder_name FROM runs WHERE id = ?");
+
+/**
+ * A lazily-piped web ReadableStream over a byte range of a file. Uses
+ * fs.createReadStream (Node's `end` is INCLUSIVE), so memory stays flat
+ * regardless of file size — never buffering the whole file (the old code did
+ * `readFileSync`/`Buffer.alloc`, which throws ERR_FS_FILE_TOO_LARGE above ~2 GiB
+ * and 500'd on long videos).
+ */
+function fileStream(target: string, range?: { start: number; end: number }): ReadableStream {
+  const nodeStream = fs.createReadStream(target, range);
+  return Readable.toWeb(nodeStream) as unknown as ReadableStream;
+}
 
 /** Turn a run title into a safe download filename base (strip illegal chars). */
 function safeFileBase(name: string): string {
@@ -90,14 +107,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
         });
       }
       const chunkSize = end - start + 1;
-      const buffer = Buffer.alloc(chunkSize);
-      const fd = fs.openSync(target, "r");
-      try {
-        fs.readSync(fd, buffer, 0, chunkSize, start);
-      } finally {
-        fs.closeSync(fd);
-      }
-      return new Response(new Uint8Array(buffer), {
+      return new Response(fileStream(target, { start, end }), {
         status: 206,
         headers: {
           ...baseHeaders,
@@ -108,9 +118,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     }
   }
 
-  // === Full response ===
-  const buffer = fs.readFileSync(target);
-  return new Response(new Uint8Array(buffer), {
+  // === Full response (streamed, not buffered) ===
+  return new Response(fileStream(target), {
     headers: {
       ...baseHeaders,
       "Content-Length": String(size),
