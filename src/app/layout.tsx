@@ -8,6 +8,14 @@ export const metadata = {
   description: "Avatar video studio — HeyGen avatar + ElevenLabs voice, illustrated with real internet footage or AI b-roll.",
 };
 
+// Without this, mobile browsers lay the page out at a wide fallback width and
+// scale the whole UI down (unreadable). This makes the layout viewport match the
+// device width so our responsive rules actually apply.
+export const viewport = {
+  width: "device-width",
+  initialScale: 1,
+};
+
 // Applied before first paint so the chosen theme doesn't flash (anti-FOUC).
 // Lives as the first node inside <body> — a manual <head> in an App Router
 // layout breaks hydration, so it must NOT go there.
@@ -22,7 +30,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           <div style={{ display: "flex", flexDirection: "column", minHeight: "100vh" }}>
             <TopNav />
             <main style={{ flex: 1, minWidth: 0, display: "flex", justifyContent: "center" }}>
-              <div style={{ width: "100%", maxWidth: 1000, padding: "30px 28px 80px" }}>
+              <div className="app-main">
                 {children}
               </div>
             </main>

@@ -203,6 +203,7 @@ export default function JobsPage() {
               return (
                 <div
                   key={r.id}
+                  className="jobs-row"
                   style={{
                     display: "flex",
                     alignItems: "center",
@@ -213,7 +214,7 @@ export default function JobsPage() {
                     opacity: busy ? 0.5 : 1,
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                  <div className="jobs-row-main" style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
                     <span
                       style={{
                         fontSize: 10.5,

@@ -107,12 +107,11 @@ export default function SettingsPage() {
       </p>
 
       <div
+        className="page-toolbar"
         style={{
           display: "flex",
           gap: 8,
           marginBottom: 18,
-          position: "sticky",
-          top: 0,
           background: "var(--bg)",
           padding: "10px 0",
           zIndex: 10,

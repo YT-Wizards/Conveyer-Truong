@@ -66,7 +66,7 @@ export function MagnificBlock({ val, set }: { val: Val; set: Set }) {
       <details className="card-inset" style={{ padding: 14 }}>
         <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>{tr("Avancé", "Advanced")}</summary>
         <div style={{ display: "grid", gap: 16, marginTop: 14 }}>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+          <div className="grid-2" style={{ gap: 16 }}>
             <div>
               <label className="label">{tr("Modèle image (Mystic)", "Image model (Mystic)")}</label>
               <select className="input" value={val("MAGNIFIC_IMAGE_MODEL") || "realism"} onChange={(e) => set("MAGNIFIC_IMAGE_MODEL", e.target.value)}>
@@ -81,7 +81,7 @@ export function MagnificBlock({ val, set }: { val: Val; set: Set }) {
               placeholder="minimax-hailuo-02-1080p"
             />
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+          <div className="grid-2" style={{ gap: 16 }}>
             <SettingsField label={tr("Tentatives (retries)", "Retries")} settingKey="MAGNIFIC_RETRIES" val={val} set={set} placeholder="3" />
             <SettingsField label={tr("Concurrence", "Concurrency")} settingKey="MAGNIFIC_CONCURRENCY" val={val} set={set} placeholder="2" />
           </div>

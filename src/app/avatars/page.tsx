@@ -150,7 +150,7 @@ export default function AvatarsPage() {
       </p>
 
       <div className="card" style={{ display: "grid", gap: 16, marginBottom: 22 }}>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+        <div className="grid-2" style={{ gap: 16 }}>
           <div>
             <label className="label">{tr("Nom", "Name")}</label>
             <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder={tr("ex : Narrateur Alex", "e.g. Narrator Alex")} />
@@ -164,7 +164,7 @@ export default function AvatarsPage() {
           </div>
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+        <div className="grid-2" style={{ gap: 16 }}>
           <div>
             <label className="label">{tr("Moteur", "Engine")}</label>
             <select className="input" value={engine} onChange={(e) => setEngine(e.target.value as typeof engine)}>

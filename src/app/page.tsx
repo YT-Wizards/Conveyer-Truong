@@ -167,7 +167,7 @@ export default function CreerVideoPage() {
       </p>
 
       <div className="card" style={{ display: "grid", gap: 18 }}>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+        <div className="grid-2" style={{ gap: 16 }}>
           <div>
             <label className="label">{tr("Titre (optionnel)", "Title (optional)")}</label>
             <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={tr("ex : Le secret amish oublié", "e.g. The forgotten Amish secret")} />
@@ -247,7 +247,7 @@ export default function CreerVideoPage() {
           <div style={{ display: "grid", gap: 16 }}>
             <div>
               <label className="label">{tr("Mode visuel", "Visual mode")}</label>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
+              <div className="grid-3" style={{ gap: 10 }}>
                 {seg("ai", tr("Images IA", "AI images"), tr("B-roll généré (nano-banana / Veo)", "Generated b-roll (nano-banana / Veo)"))}
                 {seg("real", tr("Vrai footage", "Real footage"), tr("Vidéos & images réelles d'internet", "Real videos & images from the internet"))}
                 {seg("mix", tr("Mix", "Mix"), tr("Mélange réel + IA", "Blend real + AI"))}

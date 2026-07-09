@@ -250,7 +250,10 @@ export default function CostsPage() {
   const [showBreakdown, setShowBreakdown] = useState(false);
   useEffect(() => {
     try {
-      if (localStorage.getItem("costsShowBreakdown") === "1") setShowBreakdown(true);
+      // Don't default to the wide 13-column breakdown on phones — it forces a
+      // 1120px-min table into a lot of side-scroll. Desktop/tablet honor the pref.
+      const isPhone = window.matchMedia("(max-width: 767px)").matches;
+      if (localStorage.getItem("costsShowBreakdown") === "1" && !isPhone) setShowBreakdown(true);
     } catch {}
   }, []);
   const toggleBreakdown = () =>
@@ -632,10 +635,9 @@ export default function CostsPage() {
 
       {/* Filters */}
       <div
-        className="card"
+        className="card costs-filters"
         style={{
           display: "grid",
-          gridTemplateColumns: "minmax(180px, 2fr) repeat(2, minmax(120px, 1fr)) minmax(140px, 1fr)",
           gap: 12,
           marginBottom: 16,
           alignItems: "end",

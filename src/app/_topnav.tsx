@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
 import { useT } from "./_i18n";
 
 const NAV = [
@@ -12,9 +13,49 @@ const NAV = [
   { href: "/parametres", fr: "Paramètres", en: "Settings" },
 ];
 
+function pillStyle(active: boolean): React.CSSProperties {
+  return {
+    padding: "7px 13px",
+    borderRadius: 8,
+    fontSize: 13.5,
+    fontWeight: active ? 650 : 500,
+    color: active ? "var(--fg)" : "var(--fg-muted)",
+    background: active ? "var(--surface-2)" : "transparent",
+    border: `1px solid ${active ? "var(--border-strong)" : "transparent"}`,
+    textDecoration: "none",
+    transition: "background 0.13s, color 0.13s",
+  };
+}
+
 export function TopNav() {
   const pathname = usePathname();
   const tr = useT();
+  const [open, setOpen] = useState(false);
+
+  const isActive = (item: (typeof NAV)[number]) =>
+    item.exact ? pathname === item.href : pathname.startsWith(item.href);
+
+  // Close the mobile menu on navigation.
+  useEffect(() => {
+    setOpen(false);
+  }, [pathname]);
+
+  // Close on ESC, on resize up to desktop, and lock body scroll while open.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onDesktop = () => mq.matches && setOpen(false);
+    window.addEventListener("keydown", onKey);
+    mq.addEventListener("change", onDesktop);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      mq.removeEventListener("change", onDesktop);
+      document.body.style.overflow = prev;
+    };
+  }, [open]);
 
   return (
     <header
@@ -39,32 +80,44 @@ export function TopNav() {
         </span>
       </Link>
 
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <nav style={{ display: "flex", gap: 4 }}>
-          {NAV.map((item) => {
-            const active = item.exact ? pathname === item.href : pathname.startsWith(item.href);
-            return (
+      {/* Desktop pill nav (≥1024px). Hidden below 1024 via .topnav-links. */}
+      <nav className="topnav-links">
+        {NAV.map((item) => (
+          <Link key={item.href} href={item.href} style={pillStyle(isActive(item))}>
+            {tr(item.fr, item.en)}
+          </Link>
+        ))}
+      </nav>
+
+      {/* Hamburger (only visible < 1024px via .topnav-burger). */}
+      <button
+        type="button"
+        className="topnav-burger"
+        aria-label={tr("Menu", "Menu")}
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
+        {open ? "✕" : "☰"}
+      </button>
+
+      {/* Mobile menu: scrim + dropdown panel flush under the header. */}
+      {open && (
+        <>
+          <div className="topnav-scrim" onClick={() => setOpen(false)} />
+          <nav className="topnav-menu">
+            {NAV.map((item) => (
               <Link
                 key={item.href}
                 href={item.href}
-                style={{
-                  padding: "7px 13px",
-                  borderRadius: 8,
-                  fontSize: 13.5,
-                  fontWeight: active ? 650 : 500,
-                  color: active ? "var(--fg)" : "var(--fg-muted)",
-                  background: active ? "var(--surface-2)" : "transparent",
-                  border: `1px solid ${active ? "var(--border-strong)" : "transparent"}`,
-                  textDecoration: "none",
-                  transition: "background 0.13s, color 0.13s",
-                }}
+                onClick={() => setOpen(false)}
+                style={{ ...pillStyle(isActive(item)), display: "block", padding: "13px 14px", fontSize: 15 }}
               >
                 {tr(item.fr, item.en)}
               </Link>
-            );
-          })}
-        </nav>
-      </div>
+            ))}
+          </nav>
+        </>
+      )}
     </header>
   );
 }

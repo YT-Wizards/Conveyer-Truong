@@ -124,7 +124,7 @@ export default function ChainesPage() {
 
   const fields = (d: Draft, set: (d: Draft) => void) => (
     <>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+      <div className="grid-2" style={{ gap: 16 }}>
         <div>
           <label className="label">{tr("Nom", "Name")}</label>
           <input className="input" value={d.name} onChange={(e) => set({ ...d, name: e.target.value })} placeholder={tr("Ma chaîne", "My channel")} />

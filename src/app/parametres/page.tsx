@@ -34,7 +34,7 @@ export default function ParametresPage() {
 
       <div className="card" style={{ display: "grid", gap: 16 }}>
         {/* Provider choices */}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+        <div className="grid-2" style={{ gap: 16 }}>
           <div>
             <label className="label">{tr("Fournisseur IA (images / vidéo)", "AI provider (images / video)")}</label>
             <select className="input" value={aiProvider} onChange={(e) => set("AI_PROVIDER", e.target.value)}>
@@ -70,7 +70,7 @@ export default function ParametresPage() {
         </div>
 
         {/* Essential global keys */}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+        <div className="grid-2" style={{ gap: 16 }}>
           <SettingsField label={tr("Pexels — clé API", "Pexels — API key")} settingKey="PEXELS_API_KEY" val={val} set={set} />
           <SettingsField label={tr("Google Gemini — clé API (requêtes visuelles)", "Google Gemini — API key (visual queries)")} settingKey="GOOGLE_API_KEY" val={val} set={set} />
         </div>
