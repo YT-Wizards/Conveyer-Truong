@@ -54,12 +54,16 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
 
   useEffect(() => {
     let alive = true;
+    let timer: ReturnType<typeof setInterval> | undefined;
     async function tick() {
-      // A deleted job 404s here — surface a clean "deleted" state and stop.
+      // A deleted job 404s here — surface a clean "deleted" state and STOP polling
+      // (otherwise the interval would 404 this endpoint forever, and any child
+      // request like the <video> src / download would keep hitting a gone file).
       const runResp = await fetch(`/api/runs/${id}`);
       if (!alive) return;
       if (runResp.status === 404) {
         setNotFound(true);
+        if (timer) clearInterval(timer);
         return;
       }
       const [runR, assetsR, driveR] = await Promise.all([
@@ -74,10 +78,10 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
       setDrive(driveR as DriveStatus | null);
     }
     tick();
-    const t = setInterval(tick, 2500);
+    timer = setInterval(tick, 2500);
     return () => {
       alive = false;
-      clearInterval(t);
+      if (timer) clearInterval(timer);
     };
   }, [id]);
 

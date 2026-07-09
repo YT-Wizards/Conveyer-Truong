@@ -24,13 +24,32 @@ function fileStream(target: string, range?: { start: number; end: number }): Rea
   return Readable.toWeb(nodeStream) as unknown as ReadableStream;
 }
 
-/** Turn a run title into a safe download filename base (strip illegal chars). */
+/**
+ * Turn a run title into a safe download filename base. Strips only characters
+ * that are illegal in a filename (path separators, control chars) and collapses
+ * whitespace — it does NOT shorten the title, so the full title the user typed
+ * is preserved in the download name. Length is bounded separately, by BYTES, so
+ * a very long title still fits the ~255-byte filesystem limit (see MAX_NAME_BYTES).
+ */
 function safeFileBase(name: string): string {
   return name
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, "") // chars illegal on Windows/macOS
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 120);
+    .trim();
+}
+
+// Common filesystem NAME_MAX is 255 bytes; stay comfortably under it (leaving room
+// for the extension). Realistic video titles are far shorter, so this only ever
+// trims a pathologically long title — never a normal one.
+const MAX_NAME_BYTES = 250;
+
+/** Trim a string to at most `maxBytes` UTF-8 bytes without splitting a character. */
+function clampBytes(s: string, maxBytes: number): string {
+  let out = s;
+  while (out.length > 0 && Buffer.byteLength(out, "utf8") > maxBytes) {
+    out = out.slice(0, -1);
+  }
+  return out;
 }
 
 /**
@@ -83,8 +102,15 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     const base = path.basename(target);
     let downloadName = base;
     if (base === "final.mp4") {
+      // Prefer the full title straight from the DB (not the sanitized/clamped
+      // folder name); fall back to the folder name only when title is null.
       const titled = safeFileBase(run.title || "") || safeFileBase(run.folder_name || "");
-      if (titled) downloadName = `${titled}${ext}`;
+      if (titled) {
+        // Bound the whole name (title + extension) by bytes so we never exceed the
+        // filesystem limit, trimming only the title part if it's pathologically long.
+        const baseBudget = MAX_NAME_BYTES - Buffer.byteLength(ext, "utf8");
+        downloadName = `${clampBytes(titled, baseBudget)}${ext}`;
+      }
     }
     // RFC 5987: filename* carries the real (possibly accented) name; the quoted
     // ASCII filename is a fallback for older clients.

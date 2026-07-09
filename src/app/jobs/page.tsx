@@ -106,6 +106,24 @@ export default function JobsPage() {
     return () => clearInterval(t);
   }, [runs, refresh]);
 
+  // Re-sync when the tab regains focus. The list otherwise only polls while a run
+  // is active, so a job deleted in another tab/session would linger here with a
+  // stale ⬇ mp4 anchor that now 404s — refreshing on focus drops it promptly.
+  useEffect(() => {
+    const resync = () => {
+      if (document.visibilityState === "visible") {
+        refresh();
+        loadStorage();
+      }
+    };
+    window.addEventListener("focus", resync);
+    document.addEventListener("visibilitychange", resync);
+    return () => {
+      window.removeEventListener("focus", resync);
+      document.removeEventListener("visibilitychange", resync);
+    };
+  }, [refresh, loadStorage]);
+
   // Open the delete dialog for a run + fetch that folder's size once.
   const askDelete = useCallback((id: string) => {
     setConfirmId(id);
@@ -233,6 +251,19 @@ export default function JobsPage() {
                     )}
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 14, flexShrink: 0 }}>
+                    {r.status === "done" && (
+                      <a
+                        href={`/api/runs/${r.id}/file?p=final.mp4&download=1`}
+                        style={{ fontSize: 13 }}
+                      >
+                        ⬇ mp4
+                      </a>
+                    )}
+                    <Link href={`/runs/${r.id}`} style={{ fontSize: 13 }}>
+                      {tr("Suivre", "Follow")}
+                    </Link>
+                    {/* Destructive action is always last, to reduce accidental clicks:
+                        Cancel for in-flight runs, Delete for terminal ones. */}
                     {active ? (
                       <button
                         type="button"
@@ -243,28 +274,15 @@ export default function JobsPage() {
                         {tr("Annuler", "Cancel")}
                       </button>
                     ) : (
-                      <>
-                        {r.status === "done" && (
-                          <a
-                            href={`/api/runs/${r.id}/file?p=final.mp4&download=1`}
-                            style={{ fontSize: 13 }}
-                          >
-                            ⬇ mp4
-                          </a>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => askDelete(r.id)}
-                          disabled={busy}
-                          style={linkBtn("#b91c1c")}
-                        >
-                          🗑 {tr("Supprimer", "Delete")}
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        onClick={() => askDelete(r.id)}
+                        disabled={busy}
+                        style={linkBtn("#b91c1c")}
+                      >
+                        🗑 {tr("Supprimer", "Delete")}
+                      </button>
                     )}
-                    <Link href={`/runs/${r.id}`} style={{ fontSize: 13 }}>
-                      {tr("Suivre", "Follow")}
-                    </Link>
                   </div>
                 </div>
               );
