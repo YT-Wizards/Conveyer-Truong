@@ -35,6 +35,35 @@ export function getRunDir(runId: string): string {
 }
 
 /**
+ * Total size in bytes of every file under `dir` (recursive). A missing dir → 0.
+ * Used by the storage widget (walk of the runs root) and the per-run delete
+ * dialog (single run folder). Best-effort: entries that vanish mid-walk or that
+ * we can't stat are skipped rather than throwing.
+ */
+export function dirSizeBytes(dir: string): number {
+  let total = 0;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const ent of entries) {
+    const full = path.join(dir, ent.name);
+    try {
+      if (ent.isDirectory()) {
+        total += dirSizeBytes(full);
+      } else if (ent.isFile()) {
+        total += fs.statSync(full).size;
+      }
+    } catch {
+      // vanished / permission — skip
+    }
+  }
+  return total;
+}
+
+/**
  * Turn a run title into a safe folder name:
  *  - strip Windows-forbidden characters `<>:"/\|?*` and control chars
  *  - clamp to 80 characters

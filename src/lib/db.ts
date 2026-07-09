@@ -206,4 +206,11 @@ tryAddColumn("runs", "avatar_image_key TEXT");
 tryAddColumn("runs", "avatar_use_iv TEXT");
 tryAddColumn("runs", "avatar_motion_prompt TEXT");
 
+// Set (datetime) when the operator deletes a job from the Jobs page. Soft
+// delete: the run row + run_costs are KEPT so the Costs page stays byte-for-byte
+// accurate, but the on-disk files + run_logs are removed. Every runs listing
+// filters `deleted_at IS NULL`, and the detail route 404s, so a deleted job is
+// hidden everywhere and unreachable — it survives only for cost accounting.
+tryAddColumn("runs", "deleted_at TEXT");
+
 export default db;

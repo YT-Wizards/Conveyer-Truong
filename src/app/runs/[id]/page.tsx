@@ -45,6 +45,7 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
   const { id } = use(params);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [run, setRun] = useState<Run | null>(null);
+  const [notFound, setNotFound] = useState(false);
   const [assets, setAssets] = useState<AssetsResponse | null>(null);
   const [drive, setDrive] = useState<DriveStatus | null>(null);
   const [uploadingDrive, setUploadingDrive] = useState(false);
@@ -54,8 +55,15 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
   useEffect(() => {
     let alive = true;
     async function tick() {
+      // A deleted job 404s here — surface a clean "deleted" state and stop.
+      const runResp = await fetch(`/api/runs/${id}`);
+      if (!alive) return;
+      if (runResp.status === 404) {
+        setNotFound(true);
+        return;
+      }
       const [runR, assetsR, driveR] = await Promise.all([
-        fetch(`/api/runs/${id}`).then((r) => r.json()),
+        runResp.json(),
         fetch(`/api/runs/${id}/assets`).then((r) => r.json()),
         fetch(`/api/runs/${id}/drive`).then((r) => r.json()).catch(() => null),
       ]);
@@ -164,6 +172,20 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
 
   const fileUrl = (p: string, dl = false) =>
     `/api/runs/${id}/file?p=${encodeURIComponent(p)}${dl ? "&download=1" : ""}`;
+
+  if (notFound) {
+    return (
+      <div>
+        <h1 style={{ marginBottom: 6 }}>Job deleted</h1>
+        <div className="card">
+          <p className="muted" style={{ fontSize: 13.5, margin: 0 }}>
+            This job was deleted — its files and logs are gone. Its cost history is preserved on the{" "}
+            <a href="/costs">Costs</a> page.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div>

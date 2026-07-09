@@ -15,13 +15,24 @@ const setReuseMap = db.prepare(
 const setPresetSnapshot = db.prepare(
   "UPDATE runs SET preset_id = ?, preset_name = ?, preset_content = ?, preset_animation_motion = ?, preset_image_prompt = ?, preset_voice_id = ? WHERE id = ?"
 );
+// Keyset pagination for "Show more": newest-first, optional `before` cursor on
+// created_at. Keyset (not OFFSET) stays correct as new runs arrive during polling.
+// Soft-deleted runs (deleted_at set) are hidden from every listing.
 const listRuns = db.prepare(
-  "SELECT id, title, folder_name, status, created_at, updated_at, output_path, config_json FROM runs ORDER BY created_at DESC LIMIT 50"
+  "SELECT id, title, folder_name, status, created_at, updated_at, output_path, config_json FROM runs WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT ?"
+);
+const listRunsBefore = db.prepare(
+  "SELECT id, title, folder_name, status, created_at, updated_at, output_path, config_json FROM runs WHERE deleted_at IS NULL AND created_at < ? ORDER BY created_at DESC LIMIT ?"
 );
 
-export async function GET() {
+export async function GET(req: Request) {
   ensureInit();
-  return NextResponse.json(listRuns.all());
+  const url = new URL(req.url);
+  const rawLimit = Number(url.searchParams.get("limit"));
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 100) : 25;
+  const before = url.searchParams.get("before");
+  const rows = before ? listRunsBefore.all(before, limit) : listRuns.all(limit);
+  return NextResponse.json(rows);
 }
 
 export async function POST(req: Request) {
