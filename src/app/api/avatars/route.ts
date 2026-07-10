@@ -95,7 +95,7 @@ export async function POST(req: Request) {
     } catch (e) {
       return NextResponse.json({ error: (e as Error).message }, { status: 409 });
     }
-    updateAvatar(importedId, { heygen_id: importHeygenId, status: "ready", error: null });
+    updateAvatar(importedId, { heygen_id: importHeygenId, preview_url: check.previewUrl ?? null, status: "ready", error: null });
     return NextResponse.json(getAvatar(importedId));
   }
 

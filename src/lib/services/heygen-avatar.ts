@@ -24,18 +24,20 @@ import {
  */
 export async function verifyHeygenAvatar(
   heygenId: string
-): Promise<{ engine: AvatarEngine | null; checked: boolean; authError?: boolean }> {
+): Promise<{ engine: AvatarEngine | null; checked: boolean; authError?: boolean; previewUrl?: string | null }> {
   try {
     const resp = await heygenGet<{
       data?: {
-        avatars?: { avatar_id?: string }[];
-        talking_photos?: { talking_photo_id?: string }[];
+        avatars?: { avatar_id?: string; preview_image_url?: string }[];
+        talking_photos?: { talking_photo_id?: string; preview_image_url?: string }[];
       };
     }>("/v2/avatars");
     const avatars = resp.data?.avatars ?? [];
     const talkingPhotos = resp.data?.talking_photos ?? [];
-    if (avatars.some((a) => a.avatar_id === heygenId)) return { engine: "photo_avatar_group", checked: true };
-    if (talkingPhotos.some((t) => t.talking_photo_id === heygenId)) return { engine: "talking_photo", checked: true };
+    const av = avatars.find((a) => a.avatar_id === heygenId);
+    if (av) return { engine: "photo_avatar_group", checked: true, previewUrl: av.preview_image_url ?? null };
+    const tp = talkingPhotos.find((t) => t.talking_photo_id === heygenId);
+    if (tp) return { engine: "talking_photo", checked: true, previewUrl: tp.preview_image_url ?? null };
     // A real list came back but the id isn't in it → the id is genuinely wrong.
     if (avatars.length + talkingPhotos.length > 0) return { engine: null, checked: true };
     // Empty / unexpected shape → don't false-reject; register unverified.

@@ -9,13 +9,18 @@ export const runtime = "nodejs";
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const avatar = getAvatar(Number(id));
-  if (!avatar?.ref_image_path || !fs.existsSync(avatar.ref_image_path)) {
-    return NextResponse.json({ error: "No image" }, { status: 404 });
+  // Local reference image (uploaded / text-generated avatars).
+  if (avatar?.ref_image_path && fs.existsSync(avatar.ref_image_path)) {
+    const buf = fs.readFileSync(avatar.ref_image_path);
+    const ext = path.extname(avatar.ref_image_path).toLowerCase();
+    const type = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+    return new NextResponse(new Uint8Array(buf), {
+      headers: { "Content-Type": type, "Cache-Control": "no-store" },
+    });
   }
-  const buf = fs.readFileSync(avatar.ref_image_path);
-  const ext = path.extname(avatar.ref_image_path).toLowerCase();
-  const type = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
-  return new NextResponse(new Uint8Array(buf), {
-    headers: { "Content-Type": type, "Cache-Control": "no-store" },
-  });
+  // No local file (e.g. an imported HeyGen avatar) — redirect to its HeyGen preview image.
+  if (avatar?.preview_url) {
+    return NextResponse.redirect(avatar.preview_url, 302);
+  }
+  return NextResponse.json({ error: "No image" }, { status: 404 });
 }
