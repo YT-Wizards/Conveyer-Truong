@@ -212,6 +212,11 @@ export default function JobsPage() {
                     padding: "10px 12px",
                     borderRadius: 8,
                     opacity: busy ? 0.5 : 1,
+                    // The row is a grid item of the .card grid; grid items also
+                    // default to min-width:auto, so without this the row expands
+                    // to fit a nowrap title and overflows the page. min-width:0
+                    // lets the row stay within its track so the title can clip.
+                    minWidth: 0,
                   }}
                 >
                   <div className="jobs-row-main" style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
@@ -233,6 +238,11 @@ export default function JobsPage() {
                       style={{
                         fontSize: 13.5,
                         fontWeight: 600,
+                        // Flex items default to min-width:auto, which for nowrap
+                        // text is the full title — so the span refuses to shrink
+                        // and a pasted-script title stretches the row. min-width:0
+                        // lets it shrink so overflow/ellipsis below can clip it.
+                        minWidth: 0,
                         overflow: "hidden",
                         textOverflow: "ellipsis",
                         whiteSpace: "nowrap",
