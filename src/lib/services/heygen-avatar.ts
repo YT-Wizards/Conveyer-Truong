@@ -15,7 +15,7 @@ import {
 
 /**
  * Verify that a HeyGen avatar / talking-photo id actually exists on the account
- * (GET /v2/avatars) BEFORE we register an imported avatar as "ready", so "Ready"
+ * (GET /v2/avatar/{id}/details) BEFORE we register an imported avatar as "ready", so "Ready"
  * means "real + checked". Returns the DETECTED engine when found (import then
  * auto-corrects the type), `engine: null` when the id is definitively absent from
  * a real list (→ reject the import), or `checked: false` when we couldn't verify
@@ -26,27 +26,24 @@ export async function verifyHeygenAvatar(
   heygenId: string
 ): Promise<{ engine: AvatarEngine | null; checked: boolean; authError?: boolean; previewUrl?: string | null }> {
   try {
-    const resp = await heygenGet<{
-      data?: {
-        avatars?: { avatar_id?: string; preview_image_url?: string }[];
-        talking_photos?: { talking_photo_id?: string; preview_image_url?: string }[];
-      };
-    }>("/v2/avatars");
-    const avatars = resp.data?.avatars ?? [];
-    const talkingPhotos = resp.data?.talking_photos ?? [];
-    const av = avatars.find((a) => a.avatar_id === heygenId);
-    if (av) return { engine: "photo_avatar_group", checked: true, previewUrl: av.preview_image_url ?? null };
-    const tp = talkingPhotos.find((t) => t.talking_photo_id === heygenId);
-    if (tp) return { engine: "talking_photo", checked: true, previewUrl: tp.preview_image_url ?? null };
-    // A real list came back but the id isn't in it → the id is genuinely wrong.
-    if (avatars.length + talkingPhotos.length > 0) return { engine: null, checked: true };
-    // Empty / unexpected shape → don't false-reject; register unverified.
-    return { engine: null, checked: false };
+    // Single-avatar lookup: ~0.5s and definitive (200 = exists, 404 = not). The full
+    // /v2/avatars list is ~24s on large accounts (1000+ avatars), which intermittently
+    // exceeded the request timeout and fell open — letting fake ids through unverified.
+    const resp = await heygenGet<{ data?: { type?: string; preview_image_url?: string } | null }>(
+      `/v2/avatar/${encodeURIComponent(heygenId)}/details`
+    );
+    const d = resp.data;
+    if (d) {
+      const engine: AvatarEngine = d.type === "talking_photo" ? "talking_photo" : "photo_avatar_group";
+      return { engine, checked: true, previewUrl: d.preview_image_url ?? null };
+    }
+    return { engine: null, checked: false }; // 200 but empty → unverifiable, don't false-reject
   } catch (e) {
-    // A bad HeyGen key (401/403) is NOT a transient blip — the avatar wouldn't render
-    // either — so surface it instead of silently registering the id unverified. Other
-    // errors (network / 5xx) fall through to fail-open so a valid id is never blocked.
     const msg = e instanceof Error ? e.message : String(e);
+    if (/\b404\b|not found/i.test(msg)) return { engine: null, checked: true }; // definitively absent → reject
+    // A bad HeyGen key (401/403) is a hard failure, not a transient blip (the avatar
+    // wouldn't render either) — surface it. Other errors (network / 5xx) fail open so a
+    // valid id is never blocked by a momentary hiccup.
     const authError = /\b401\b|\b403\b|unauthorized|forbidden/i.test(msg);
     return { engine: null, checked: false, authError };
   }
