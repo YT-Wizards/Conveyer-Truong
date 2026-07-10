@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getAvatar, updateAvatar } from "../avatars";
+import { getAvatar, updateAvatar, type AvatarEngine } from "../avatars";
 import { DATA_DIR } from "../run-paths";
 import { generateAvatarImage } from "./kie";
 import { log } from "../logger";
@@ -12,6 +12,38 @@ import {
   heygenGet,
   heygenDelete,
 } from "./heygen-client";
+
+/**
+ * Verify that a HeyGen avatar / talking-photo id actually exists on the account
+ * (GET /v2/avatars) BEFORE we register an imported avatar as "ready", so "Ready"
+ * means "real + checked". Returns the DETECTED engine when found (import then
+ * auto-corrects the type), `engine: null` when the id is definitively absent from
+ * a real list (→ reject the import), or `checked: false` when we couldn't verify
+ * (network / unexpected shape) so the caller registers it unverified rather than
+ * false-rejecting a valid id.
+ */
+export async function verifyHeygenAvatar(
+  heygenId: string
+): Promise<{ engine: AvatarEngine | null; checked: boolean }> {
+  try {
+    const resp = await heygenGet<{
+      data?: {
+        avatars?: { avatar_id?: string }[];
+        talking_photos?: { talking_photo_id?: string }[];
+      };
+    }>("/v2/avatars");
+    const avatars = resp.data?.avatars ?? [];
+    const talkingPhotos = resp.data?.talking_photos ?? [];
+    if (avatars.some((a) => a.avatar_id === heygenId)) return { engine: "photo_avatar_group", checked: true };
+    if (talkingPhotos.some((t) => t.talking_photo_id === heygenId)) return { engine: "talking_photo", checked: true };
+    // A real list came back but the id isn't in it → the id is genuinely wrong.
+    if (avatars.length + talkingPhotos.length > 0) return { engine: null, checked: true };
+    // Empty / unexpected shape → don't false-reject; register unverified.
+    return { engine: null, checked: false };
+  } catch {
+    return { engine: null, checked: false };
+  }
+}
 
 /**
  * Avatar ingest reuses the run-log store under a synthetic run id so the UI can

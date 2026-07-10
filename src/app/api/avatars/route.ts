@@ -4,7 +4,7 @@ import path from "node:path";
 import { DATA_DIR } from "@/lib/run-paths";
 import { ensureInit } from "@/lib/init";
 import { listAvatars, createAvatar, getAvatar, updateAvatar, type AvatarEngine } from "@/lib/avatars";
-import { ingestAvatar } from "@/lib/services/heygen-avatar";
+import { ingestAvatar, verifyHeygenAvatar } from "@/lib/services/heygen-avatar";
 import { getSetting } from "@/lib/settings";
 
 export const runtime = "nodejs";
@@ -61,8 +61,20 @@ export async function POST(req: Request) {
   // character.type "avatar", our photo_avatar_group path).
   const importHeygenId = String(form.get("heygenId") || "").trim();
   if (importHeygenId) {
-    const importEngine: AvatarEngine =
+    const pickedEngine: AvatarEngine =
       String(form.get("importType") || "avatar") === "talking_photo" ? "talking_photo" : "photo_avatar_group";
+    // Verify the id against the HeyGen account so "Ready" means "real + checked",
+    // and auto-correct the type from what HeyGen actually reports. Only reject when
+    // HeyGen returns a real list that DOESN'T contain the id (a genuine typo/fake);
+    // a network hiccup falls through and registers it unverified.
+    const check = await verifyHeygenAvatar(importHeygenId);
+    if (check.checked && check.engine === null) {
+      return NextResponse.json(
+        { error: `HeyGen has no avatar or talking-photo with the id "${importHeygenId}" on your account. Copy the id exactly from HeyGen (it's a long code) and try again.` },
+        { status: 400 }
+      );
+    }
+    const importEngine: AvatarEngine = check.engine ?? pickedEngine;
     const chIdRaw = String(form.get("channelId") || "").trim();
     let importedId: number;
     try {

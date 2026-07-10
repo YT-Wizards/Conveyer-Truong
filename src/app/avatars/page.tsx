@@ -215,8 +215,8 @@ export default function AvatarsPage() {
           </div>
           <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
             {tr(
-              "Avatar créé directement sur HeyGen ? Collez son ID pour l'utiliser tel quel (aucun upload ni entraînement). « Avatar » pour un avatar_id, « Talking Photo » pour un talking_photo_id.",
-              "Made an avatar directly on HeyGen? Paste its ID to use it as-is (no upload, no training). Pick \"Avatar\" for an avatar_id, \"Talking Photo\" for a talking_photo_id."
+              "Avatar créé directement sur HeyGen ? Collez son ID — on vérifie qu'il existe sur votre compte HeyGen et on détecte le type automatiquement (aucun upload ni entraînement).",
+              "Made an avatar directly on HeyGen? Paste its ID — we verify it exists on your HeyGen account and auto-detect the type (no upload, no training)."
             )}
           </div>
         </div>
