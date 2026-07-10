@@ -4,14 +4,38 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useT } from "./_i18n";
 
-const NAV = [
+type NavItem = { href: string; fr: string; en: string; exact?: boolean; beta?: boolean };
+
+const NAV: NavItem[] = [
   { href: "/", fr: "Créer une vidéo", en: "Create a video", exact: true },
   { href: "/avatars", fr: "Avatars", en: "Avatars" },
   { href: "/chaines", fr: "Chaînes", en: "Channels" },
   { href: "/jobs", fr: "Jobs", en: "Jobs" },
-  { href: "/costs", fr: "Coûts", en: "Costs" },
+  { href: "/costs", fr: "Coûts", en: "Costs", beta: true },
   { href: "/parametres", fr: "Paramètres", en: "Settings" },
 ];
+
+/** Small "beta" tag next to an in-development nav item (Costs — estimated figures). */
+function BetaTag() {
+  return (
+    <span
+      style={{
+        marginLeft: 5,
+        fontSize: 8.5,
+        fontWeight: 700,
+        letterSpacing: "0.05em",
+        textTransform: "uppercase",
+        padding: "1px 4px",
+        borderRadius: 4,
+        background: "var(--warning-soft)",
+        color: "var(--warning)",
+        verticalAlign: "middle",
+      }}
+    >
+      beta
+    </span>
+  );
+}
 
 function pillStyle(active: boolean): React.CSSProperties {
   return {
@@ -85,6 +109,7 @@ export function TopNav() {
         {NAV.map((item) => (
           <Link key={item.href} href={item.href} style={pillStyle(isActive(item))}>
             {tr(item.fr, item.en)}
+            {item.beta && <BetaTag />}
           </Link>
         ))}
       </nav>
@@ -113,6 +138,7 @@ export function TopNav() {
                 style={{ ...pillStyle(isActive(item)), display: "block", padding: "13px 14px", fontSize: 15 }}
               >
                 {tr(item.fr, item.en)}
+                {item.beta && <BetaTag />}
               </Link>
             ))}
           </nav>
