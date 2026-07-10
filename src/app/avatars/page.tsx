@@ -30,7 +30,12 @@ export default function AvatarsPage() {
   const [name, setName] = useState("");
   const [channelId, setChannelId] = useState<number | null>(null);
   const [description, setDescription] = useState("");
-  const [engine, setEngine] = useState<"talking_photo" | "photo_avatar_group">("talking_photo");
+  // "Photo Avatar Group" (trained) was removed from the create UI — HeyGen animates a
+  // trained look more statically (near-frozen body, neck-detach artifacts) than the
+  // Talking Photo engine, so it looked worse, not better. Talking Photo is now the only
+  // creation engine. The backend still supports photo_avatar_group so any pre-existing
+  // trained avatars keep rendering.
+  const engine = "talking_photo";
   const [useIv, setUseIv] = useState(true);
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
@@ -164,19 +169,10 @@ export default function AvatarsPage() {
           </div>
         </div>
 
-        <div className="grid-2" style={{ gap: 16 }}>
-          <div>
-            <label className="label">{tr("Moteur", "Engine")}</label>
-            <select className="input" value={engine} onChange={(e) => setEngine(e.target.value as typeof engine)}>
-              <option value="talking_photo">{tr("Talking Photo — rapide (recommandé)", "Talking Photo — fast (recommended)")}</option>
-              <option value="photo_avatar_group">{tr("Photo Avatar Group — entraîné", "Photo Avatar Group — trained")}</option>
-            </select>
-          </div>
-          <label style={{ display: "flex", alignItems: "flex-end", gap: 8, fontSize: 13, paddingBottom: 8, cursor: "pointer" }}>
-            <input type="checkbox" checked={useIv} onChange={(e) => setUseIv(e.target.checked)} />
-            {tr("Moteur Avatar IV (plus réaliste, + de crédits)", "Avatar IV engine (more realistic, more credits)")}
-          </label>
-        </div>
+        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, cursor: "pointer" }}>
+          <input type="checkbox" checked={useIv} onChange={(e) => setUseIv(e.target.checked)} />
+          {tr("Moteur Avatar IV (plus réaliste, + de crédits)", "Avatar IV engine (more realistic, more credits)")}
+        </label>
 
         <div>
           <label className="label">{tr("Image de référence (upload)", "Reference image (upload)")}</label>
