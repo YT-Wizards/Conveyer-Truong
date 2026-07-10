@@ -85,6 +85,9 @@ export async function ingestAvatar(avatarId: number): Promise<void> {
     if (/exceeded your limit.*photo avatars/i.test(msg)) {
       msg +=
         " — Your HeyGen plan's photo-avatar slots are full. Delete unused avatars here (this also frees the HeyGen slot) or remove old Talking Photos at app.heygen.com, then Retry.";
+    } else if (/no valid image for training/i.test(msg)) {
+      msg +=
+        " — HeyGen couldn't use this photo to train a Photo Avatar Group. Use a clear, high-resolution, front-facing headshot (whole face visible, good lighting, plain background). Or switch the engine to Talking Photo — it works with almost any photo and is ready in seconds.";
     }
     log(lid, "error", `Avatar ingest failed: ${msg.slice(0, 400)}`, { stage: "avatar" });
     updateAvatar(avatarId, { status: "error", error: msg.slice(0, 500) });
@@ -158,9 +161,11 @@ async function ingestPhotoAvatarGroup(
   }
   updateAvatar(avatarId, { group_id: groupId, image_key: imageKey, status: "training" });
 
-  // Kick off training (async on HeyGen's side).
+  // Kick off training (async on HeyGen's side). A freshly-created group can briefly
+  // report "No valid image for training found" while HeyGen is still processing the
+  // just-uploaded photo — retry that specific transient error a few times before failing.
   log(lid, "info", "Training the avatar look on HeyGen — this can take several minutes…", { stage: "avatar" });
-  await heygenPost("/v2/photo_avatar/train", { group_id: groupId });
+  await trainPhotoAvatarGroup(groupId, lid);
 
   // Poll the group's looks until at least one is ready (training can take minutes).
   const lookId = await pollFirstReadyLook(groupId);
@@ -169,6 +174,30 @@ async function ingestPhotoAvatarGroup(
   }
   log(lid, "info", "Training complete — look is ready", { stage: "avatar" });
   updateAvatar(avatarId, { heygen_id: lookId, status: "ready", error: null });
+}
+
+/**
+ * Start Photo Avatar Group training, retrying the transient
+ * "No valid image for training found in group" — HeyGen can still be processing
+ * the just-uploaded photo for a few seconds after avatar_group/create. A hard
+ * rejection (unusable photo) still surfaces once the retries are exhausted.
+ */
+async function trainPhotoAvatarGroup(groupId: string, lid: string): Promise<void> {
+  const MAX_ATTEMPTS = 4;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      await heygenPost("/v2/photo_avatar/train", { group_id: groupId });
+      return;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/no valid image for training/i.test(msg) && attempt < MAX_ATTEMPTS) {
+        log(lid, "info", `HeyGen is still processing the photo — retrying training shortly (${attempt}/${MAX_ATTEMPTS - 1})…`, { stage: "avatar" });
+        await new Promise((r) => setTimeout(r, 7000 * attempt));
+        continue;
+      }
+      throw e;
+    }
+  }
 }
 
 /**
