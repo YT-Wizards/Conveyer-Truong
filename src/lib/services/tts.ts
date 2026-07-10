@@ -6,6 +6,7 @@ import { log } from "../logger";
 import type { Scene } from "./scene-split";
 import { createTtsJob, pollJob, downloadJob } from "./labs69";
 import { probeDurationSafe } from "./video-assemble";
+import { isVoiceRejection, classifyVoiceError } from "./elevenlabs-voices";
 
 export interface TtsResult {
   /** Path to the mp3 file. */
@@ -396,8 +397,11 @@ async function elevenLabs(text: string, outPath: string) {
   );
 
   if (!resp.ok) {
-    const body = await resp.text();
-    throw new Error(`ElevenLabs ${resp.status}: ${body.slice(0, 300)}`);
+    const raw = `ElevenLabs ${resp.status}: ${(await resp.text()).slice(0, 300)}`;
+    // Same classification as the studio path: never emit a bare voice_not_found —
+    // say whether it's a HeyGen id, a wrong-account/stale key, or otherwise invalid.
+    if (isVoiceRejection(raw)) throw new Error(await classifyVoiceError(raw, voiceId, apiKey));
+    throw new Error(raw);
   }
   const buf = Buffer.from(await resp.arrayBuffer());
   fs.writeFileSync(outPath, buf);

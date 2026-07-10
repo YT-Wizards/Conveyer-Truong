@@ -9,6 +9,13 @@ import { probeDurationSafe } from "./video-assemble";
 import { synthesizeFullScript } from "./tts";
 import { recordElevenlabs } from "./cost-ledger";
 import { pLimit } from "../plimit";
+import {
+  keyFingerprint,
+  resolveElevenLabsVoiceId,
+  listElevenLabsVoices,
+  isVoiceRejection,
+  classifyVoiceError,
+} from "./elevenlabs-voices";
 
 /**
  * ElevenLabs full-script voiceover WITH word timings.
@@ -332,16 +339,29 @@ async function synthesizeElevenLabs(
 ): Promise<Voiceover> {
   const apiKey = getSetting("ELEVENLABS_API_KEY");
   if (!apiKey) throw new Error("ELEVENLABS_API_KEY is not set — paste it in /settings.");
-  const voiceId =
-    opts.voiceOverride?.trim() || getSetting("ELEVENLABS_VOICE_ID") || getSetting("TTS_VOICE_ID");
+  const voiceId = resolveElevenLabsVoiceId(opts.voiceOverride);
   if (!voiceId) throw new Error("No ElevenLabs voice — set ELEVENLABS_VOICE_ID in /settings.");
   const model = getSetting("ELEVENLABS_MODEL") || "eleven_multilingual_v2";
 
   const chunks = chunkScript(script.trim(), modelCharLimit(model));
-  // Name the voice AND where it came from — "my channel voice didn't apply" is
-  // only diagnosable if the log says which voice actually won.
-  const voiceSrc = opts.voiceOverride?.trim() ? "channel" : "global settings";
-  log(runId, "info", `ElevenLabs voiceover: ${chunks.length} chunk(s), model ${model}, voice ${voiceId.slice(0, 8)}… (${voiceSrc})`, { stage: "voiceover" });
+  // Log the FULL voice id, where it came from, and which key (fingerprint) is
+  // active — "my voice didn't apply" / voice_not_found is only diagnosable if the
+  // log says exactly which voice + key actually went to ElevenLabs.
+  const voiceSrc = opts.voiceOverride?.trim() ? "run/channel voice" : "global ELEVENLABS_VOICE_ID";
+  const keyFp = keyFingerprint(apiKey);
+  log(runId, "info", `ElevenLabs voiceover: ${chunks.length} chunk(s), model ${model}, voice ${voiceId} (${voiceSrc}), key ${keyFp}`, { stage: "voiceover" });
+
+  // Preflight ownership check (non-blocking): does the active key's account own this
+  // voice? Logged so a wrong-account/HeyGen-id is obvious before the request result.
+  const accountVoices = await listElevenLabsVoices(apiKey);
+  if (accountVoices) {
+    const owned = accountVoices.some((v) => v.id === voiceId);
+    log(runId, owned ? "info" : "warn",
+      owned
+        ? `Voice ${voiceId} is owned by the active ElevenLabs account (${accountVoices.length} voices, key ${keyFp}).`
+        : `Voice ${voiceId} is NOT in the active ElevenLabs account's first ${accountVoices.length} voices (key ${keyFp}) — if the request fails, it's a wrong-account or HeyGen id.`,
+      { stage: "voiceover" });
+  }
 
   const settings = voiceSettings();
   const chunkPaths: string[] = [];
@@ -362,7 +382,15 @@ async function synthesizeElevenLabs(
     // crashes the run, and simultaneous runs queue instead of tripping the plan's
     // concurrency cap. Only the failing chunk retries, so timing/offset and cost
     // metering (below) are untouched.
-    const json = await elevenlabsSynthesize(url, reqBody, apiKey, runId, `Voiceover chunk ${i + 1}/${chunks.length}`);
+    let json;
+    try {
+      json = await elevenlabsSynthesize(url, reqBody, apiKey, runId, `Voiceover chunk ${i + 1}/${chunks.length}`);
+    } catch (e) {
+      const msg = (e as Error).message;
+      // Fail fast with a clear, classified reason on a voice-id rejection.
+      if (isVoiceRejection(msg)) throw new Error(await classifyVoiceError(msg, voiceId, apiKey, accountVoices));
+      throw e;
+    }
     if (!json.audio_base64) throw new Error("ElevenLabs returned no audio");
     // Cost Monitoring — billed per character of synthesized text.
     recordElevenlabs(runId, text.length);

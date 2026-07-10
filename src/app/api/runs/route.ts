@@ -5,6 +5,7 @@ import { ensureInit } from "@/lib/init";
 import { runPipeline } from "@/lib/pipeline";
 import { sanitizeFolderName, pickAvailableFolderName } from "@/lib/run-paths";
 import { getPromptPreset } from "@/lib/prompts";
+import { legacyRunVoiceId } from "@/lib/voice-select";
 
 const insertRun = db.prepare(
   "INSERT INTO runs (id, title, folder_name, status, script, config_json) VALUES (?, ?, ?, 'pending', ?, ?)"
@@ -89,7 +90,10 @@ export async function POST(req: Request) {
         preset.content,
         preset.animation_motion,
         preset.image_prompt,
-        preset.heygen_voice_id,
+        // Legacy pipeline drives TTS_PROVIDER (HeyGen by default), where the
+        // preset's HeyGen voice is the correct value. Kept as-is — only the
+        // ElevenLabs studio path must avoid it.
+        legacyRunVoiceId(preset),
         id
       );
     }

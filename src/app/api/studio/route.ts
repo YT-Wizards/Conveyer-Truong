@@ -8,14 +8,19 @@ import { getPromptPreset } from "@/lib/prompts";
 import { getAvatar } from "@/lib/avatars";
 import { getChannel } from "@/lib/channels";
 import { getSetting } from "@/lib/settings";
+import { studioRunVoiceId } from "@/lib/voice-select";
 
 export const runtime = "nodejs";
 
 const insertRun = db.prepare(
   "INSERT INTO runs (id, title, folder_name, status, script, config_json) VALUES (?, ?, ?, 'pending', ?, ?)"
 );
+// NOTE: the studio pipeline narrates with ElevenLabs, so the preset snapshot must
+// NOT carry the preset's HeyGen voice (a HeyGen id sent to ElevenLabs →
+// voice_not_found). preset_voice_id is set separately, only from the channel's
+// ElevenLabs voice, via setVoiceSnapshot / studioRunVoiceId.
 const setPresetSnapshot = db.prepare(
-  "UPDATE runs SET preset_id = ?, preset_name = ?, preset_content = ?, preset_animation_motion = ?, preset_image_prompt = ?, preset_voice_id = ? WHERE id = ?"
+  "UPDATE runs SET preset_id = ?, preset_name = ?, preset_content = ?, preset_animation_motion = ?, preset_image_prompt = ? WHERE id = ?"
 );
 const setVoiceSnapshot = db.prepare("UPDATE runs SET preset_voice_id = ? WHERE id = ?");
 const setAvatarSnapshot = db.prepare(
@@ -110,7 +115,6 @@ export async function POST(req: Request) {
         preset.content,
         preset.animation_motion,
         preset.image_prompt,
-        preset.heygen_voice_id,
         id
       );
     }
@@ -128,10 +132,12 @@ export async function POST(req: Request) {
     );
   }
 
-  // Per-channel ElevenLabs narration voice — snapshotted onto the run; the
-  // pipeline reads preset_voice_id as the voiceOverride for the voiceover.
-  if (channel?.voice_id) {
-    setVoiceSnapshot.run(channel.voice_id, id);
+  // Per-channel ElevenLabs narration voice — the ONLY source of preset_voice_id for
+  // the studio pipeline (never a preset's HeyGen voice). null → the pipeline uses
+  // the global ELEVENLABS_VOICE_ID.
+  const studioVoice = studioRunVoiceId(channel);
+  if (studioVoice) {
+    setVoiceSnapshot.run(studioVoice, id);
   }
 
   runStudioPipeline(id, script).catch((e) => {
