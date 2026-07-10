@@ -24,7 +24,7 @@ import {
  */
 export async function verifyHeygenAvatar(
   heygenId: string
-): Promise<{ engine: AvatarEngine | null; checked: boolean }> {
+): Promise<{ engine: AvatarEngine | null; checked: boolean; authError?: boolean }> {
   try {
     const resp = await heygenGet<{
       data?: {
@@ -40,8 +40,13 @@ export async function verifyHeygenAvatar(
     if (avatars.length + talkingPhotos.length > 0) return { engine: null, checked: true };
     // Empty / unexpected shape → don't false-reject; register unverified.
     return { engine: null, checked: false };
-  } catch {
-    return { engine: null, checked: false };
+  } catch (e) {
+    // A bad HeyGen key (401/403) is NOT a transient blip — the avatar wouldn't render
+    // either — so surface it instead of silently registering the id unverified. Other
+    // errors (network / 5xx) fall through to fail-open so a valid id is never blocked.
+    const msg = e instanceof Error ? e.message : String(e);
+    const authError = /\b401\b|\b403\b|unauthorized|forbidden/i.test(msg);
+    return { engine: null, checked: false, authError };
   }
 }
 

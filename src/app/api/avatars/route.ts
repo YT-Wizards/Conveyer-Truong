@@ -68,6 +68,12 @@ export async function POST(req: Request) {
     // HeyGen returns a real list that DOESN'T contain the id (a genuine typo/fake);
     // a network hiccup falls through and registers it unverified.
     const check = await verifyHeygenAvatar(importHeygenId);
+    if (check.authError) {
+      return NextResponse.json(
+        { error: "Couldn't verify the avatar — HeyGen rejected your API key (401 Unauthorized). Fix your HeyGen API key in Settings, then import again." },
+        { status: 400 }
+      );
+    }
     if (check.checked && check.engine === null) {
       return NextResponse.json(
         { error: `HeyGen has no avatar or talking-photo with the id "${importHeygenId}" on your account. Copy the id exactly from HeyGen (it's a long code) and try again.` },
