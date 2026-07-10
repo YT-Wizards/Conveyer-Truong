@@ -73,18 +73,19 @@ describe("acquireKey — never wait when a healthy key exists", () => {
     vi.setSystemTime(0);
     settings.PEXELS_API_KEY = "k1";
     refreshKeyPool();
-    // k1 is exhausted until 90s from now → must poll across two 45s slices.
-    keyPool.keys[0].exhaustedUntilMs = 90_000;
+    // k1 cools down for exactly two poll slices → must wake and re-scan across
+    // both before it frees (derived from POLL_SLICE_MS so it tracks the constant).
+    keyPool.keys[0].exhaustedUntilMs = 2 * POLL_SLICE_MS;
 
     const p = acquireKey("run");
     let resolved = false;
     p.then(() => { resolved = true; });
 
-    // After one slice (45s) the key is still cooling down.
+    // After one slice the key is still cooling down.
     await vi.advanceTimersByTimeAsync(POLL_SLICE_MS);
     expect(resolved).toBe(false);
 
-    // After the second slice we cross 90s → the next scan returns the key.
+    // After the second slice we reach the cooldown end → the next scan returns the key.
     await vi.advanceTimersByTimeAsync(POLL_SLICE_MS);
     const key = await p;
     expect(key.key).toBe("k1");

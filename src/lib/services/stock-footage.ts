@@ -161,7 +161,7 @@ function formatLocalTime(epochSec: number): string {
 // instant ANY key frees OR a new key is added in Settings (refreshKeyPool re-reads
 // the live setting; getSetting is uncached). Re-scanning is memory + a DB read —
 // zero extra Pexels calls, so it can't cause more 429s.
-const POLL_SLICE_MS = 45_000;
+const POLL_SLICE_MS = 15_000;
 
 /**
  * Returns an available key. Every wake-up, in order: (1) rebuild the live pool,
@@ -172,6 +172,10 @@ const POLL_SLICE_MS = 45_000;
  */
 async function acquireKey(runId?: string): Promise<KeyState> {
   let pauseLogged = false;
+  // Snapshot of the key strings present when we FIRST had to wait. A key that
+  // shows up later and isn't in here was added in Settings mid-pause — worth a
+  // distinct "resuming automatically" log so the operator sees the system revive.
+  let knownAtPauseStart: Set<string> | null = null;
   while (true) {
     // (1) Rebuild the live pool — picks up recovered AND newly-added keys.
     const keys = refreshKeyPool();
@@ -182,10 +186,16 @@ async function acquireKey(runId?: string): Promise<KeyState> {
       const idx = (keyPool.cursor + i) % keys.length;
       const k = keys[idx];
       if (k.exhaustedUntilMs === null || k.exhaustedUntilMs <= now) {
-        if (k.exhaustedUntilMs !== null && k.exhaustedUntilMs <= now) {
+        const recovered = k.exhaustedUntilMs !== null && k.exhaustedUntilMs <= now;
+        const newlyAdded = knownAtPauseStart !== null && !knownAtPauseStart.has(k.key);
+        if (recovered) {
           k.exhaustedUntilMs = null;
           k.remaining = null;
-          if (runId) {
+        }
+        if (runId) {
+          if (newlyAdded) {
+            log(runId, "success", `New Pexels key detected in Settings (#${idx + 1}) — resuming automatically`, { stage: "animate" });
+          } else if (recovered) {
             log(runId, "info", `Pexels key #${idx + 1} cooldown ended — using it`, { stage: "animate" });
           }
         }
@@ -194,7 +204,12 @@ async function acquireKey(runId?: string): Promise<KeyState> {
       }
     }
 
-    // (3) All keys exhausted. Find the one that recovers soonest (per-key time).
+    // (3) All keys exhausted. Snapshot the pool the first time we have to wait,
+    // so a key added during the pause is recognized as new on the next slice.
+    if (knownAtPauseStart === null) {
+      knownAtPauseStart = new Set(keys.map((kk) => kk.key));
+    }
+    // Find the one that recovers soonest (per-key time).
     let earliestIdx = 0;
     let earliestUntil = keys[0].exhaustedUntilMs ?? Infinity;
     for (let i = 1; i < keys.length; i++) {
