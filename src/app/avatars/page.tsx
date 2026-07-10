@@ -38,6 +38,8 @@ export default function AvatarsPage() {
   const engine = "talking_photo";
   const [useIv, setUseIv] = useState(true);
   const [file, setFile] = useState<File | null>(null);
+  const [heygenId, setHeygenId] = useState("");
+  const [importType, setImportType] = useState<"avatar" | "talking_photo">("avatar");
   const [busy, setBusy] = useState(false);
   const [logsOpen, setLogsOpen] = useState<number | null>(null);
   const [logs, setLogs] = useState<LogLine[]>([]);
@@ -119,20 +121,27 @@ export default function AvatarsPage() {
   }
 
   async function create() {
-    if (!name.trim() || (!file && !description.trim())) return;
+    const importing = heygenId.trim().length > 0;
+    if (!name.trim() || (!importing && !file && !description.trim())) return;
     setBusy(true);
     try {
       const fd = new FormData();
       fd.set("name", name.trim());
-      fd.set("description", description.trim());
-      fd.set("engine", engine);
       fd.set("useAvatarIv", useIv ? "1" : "");
       if (channelId != null) fd.set("channelId", String(channelId));
-      if (file) fd.set("image", file);
+      if (importing) {
+        // Register an existing HeyGen avatar by id — no upload / no training.
+        fd.set("heygenId", heygenId.trim());
+        fd.set("importType", importType);
+      } else {
+        fd.set("description", description.trim());
+        fd.set("engine", engine);
+        if (file) fd.set("image", file);
+      }
       const r = await fetch("/api/avatars", { method: "POST", body: fd });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) { alert(`${tr("Impossible de créer l'avatar", "Couldn't create the avatar")} :\n\n${j.error || r.statusText}`); return; }
-      setName(""); setDescription(""); setFile(null);
+      setName(""); setDescription(""); setFile(null); setHeygenId("");
       if (fileRef.current) fileRef.current.value = "";
       await load();
     } finally { setBusy(false); }
@@ -194,18 +203,37 @@ export default function AvatarsPage() {
         </div>
 
         <div>
-          <button className="btn" onClick={create} disabled={busy || !name.trim() || (!file && !description.trim())}>
+          <div className="faint" style={{ textAlign: "center", fontSize: 12, margin: "-4px 0 6px" }}>{tr("— ou —", "— or —")}</div>
+          <label className="label">{tr("Importer un avatar HeyGen existant (ID)", "Import an existing HeyGen avatar (ID)")}</label>
+          <div style={{ display: "flex", gap: 8 }}>
+            <input className="input" style={{ flex: 1 }} value={heygenId} onChange={(e) => setHeygenId(e.target.value)}
+              placeholder={tr("Collez l'ID de l'avatar HeyGen", "Paste your HeyGen avatar ID")} />
+            <select className="input" style={{ width: "auto" }} value={importType} onChange={(e) => setImportType(e.target.value as typeof importType)}>
+              <option value="avatar">Avatar</option>
+              <option value="talking_photo">Talking Photo</option>
+            </select>
+          </div>
+          <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
+            {tr(
+              "Avatar créé directement sur HeyGen ? Collez son ID pour l'utiliser tel quel (aucun upload ni entraînement). « Avatar » pour un avatar_id, « Talking Photo » pour un talking_photo_id.",
+              "Made an avatar directly on HeyGen? Paste its ID to use it as-is (no upload, no training). Pick \"Avatar\" for an avatar_id, \"Talking Photo\" for a talking_photo_id."
+            )}
+          </div>
+        </div>
+
+        <div>
+          <button className="btn" onClick={create} disabled={busy || !name.trim() || (!file && !description.trim() && !heygenId.trim())}>
             {busy ? tr("Création…", "Creating…") : tr("Créer l'avatar", "Create avatar")}
           </button>
           {/* A disabled button looks like "the button does nothing" to a
               non-technical user — spell out exactly what's missing. */}
-          {!busy && (!name.trim() || (!file && !description.trim())) && (
+          {!busy && (!name.trim() || (!file && !description.trim() && !heygenId.trim())) && (
             <div style={{ fontSize: 12.5, color: "#b45309", marginTop: 8, lineHeight: 1.5 }}>
               ⚠ {tr("Pour activer le bouton, ajoutez", "To enable the button, add")}
               {": "}
               {[
                 !name.trim() ? tr("un nom (champ « Nom »)", "a name (the \"Name\" field)") : null,
-                !file && !description.trim() ? tr("une image OU une description", "an image OR a description") : null,
+                !file && !description.trim() && !heygenId.trim() ? tr("une image, une description OU un ID HeyGen", "an image, a description OR a HeyGen ID") : null,
               ].filter(Boolean).join(" + ")}
             </div>
           )}

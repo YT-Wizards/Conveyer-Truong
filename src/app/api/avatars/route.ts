@@ -53,6 +53,34 @@ export async function POST(req: Request) {
       { status: 400 }
     );
   }
+
+  // Import path: register an EXISTING HeyGen avatar by its id (one the operator made
+  // directly on HeyGen) — no upload, no ingest, no training. Store the id + engine and
+  // mark it ready so the pipeline can use it immediately. importType "talking_photo"
+  // → talking_photo_id (talking_photo engine); anything else → avatar_id (rendered via
+  // character.type "avatar", our photo_avatar_group path).
+  const importHeygenId = String(form.get("heygenId") || "").trim();
+  if (importHeygenId) {
+    const importEngine: AvatarEngine =
+      String(form.get("importType") || "avatar") === "talking_photo" ? "talking_photo" : "photo_avatar_group";
+    const chIdRaw = String(form.get("channelId") || "").trim();
+    let importedId: number;
+    try {
+      importedId = createAvatar({
+        name,
+        description: String(form.get("description") || "").trim() || null,
+        engine: importEngine,
+        use_avatar_iv: String(form.get("useAvatarIv") || "") === "1",
+        channel_id: chIdRaw ? Number(chIdRaw) : null,
+        status: "ready",
+      });
+    } catch (e) {
+      return NextResponse.json({ error: (e as Error).message }, { status: 409 });
+    }
+    updateAvatar(importedId, { heygen_id: importHeygenId, status: "ready", error: null });
+    return NextResponse.json(getAvatar(importedId));
+  }
+
   // A text-description avatar also needs kie.ai to generate the reference photo.
   const wantsGenerated = !(form.get("image") instanceof File && (form.get("image") as File).size > 0);
   if (wantsGenerated && String(form.get("description") || "").trim() && !getSetting("KIE_API_KEY")) {
