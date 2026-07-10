@@ -1,10 +1,12 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useT } from "./_i18n";
 
-type NavItem = { href: string; fr: string; en: string; exact?: boolean; beta?: boolean };
+type NavItem = { href: string; fr: string; en: string; exact?: boolean; beta?: boolean; admin?: boolean };
+
+export type NavUser = { email: string; isAdmin: boolean } | null;
 
 const NAV: NavItem[] = [
   { href: "/", fr: "Créer une vidéo", en: "Create a video", exact: true },
@@ -12,7 +14,7 @@ const NAV: NavItem[] = [
   { href: "/chaines", fr: "Chaînes", en: "Channels" },
   { href: "/jobs", fr: "Jobs", en: "Jobs" },
   { href: "/costs", fr: "Coûts", en: "Costs", beta: true },
-  { href: "/parametres", fr: "Paramètres", en: "Settings" },
+  { href: "/parametres", fr: "Paramètres", en: "Settings", admin: true },
 ];
 
 /** Small "beta" tag next to an in-development nav item (Costs — estimated figures). */
@@ -51,12 +53,96 @@ function pillStyle(active: boolean): React.CSSProperties {
   };
 }
 
-export function TopNav() {
+/** Logout button — posts to /auth/signout (server clears the session cookie). */
+function LogoutForm({ block }: { block?: boolean }) {
+  return (
+    <form action="/auth/signout" method="post" style={block ? { display: "block" } : undefined}>
+      <button
+        type="submit"
+        className="btn btn-sm"
+        style={block ? { width: "100%", justifyContent: "center" } : undefined}
+      >
+        Log out
+      </button>
+    </form>
+  );
+}
+
+/** Desktop top-right account menu: initial-circle button → dropdown (email + Logout). */
+function UserMenu({ email }: { email: string }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const initial = (email.trim()[0] || "?").toUpperCase();
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div ref={ref} style={{ position: "relative" }}>
+      <button
+        type="button"
+        aria-label="Account"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        style={{
+          width: 34,
+          height: 34,
+          borderRadius: "50%",
+          border: "1px solid var(--border-strong)",
+          background: "var(--surface-2)",
+          color: "var(--fg)",
+          fontSize: 14,
+          fontWeight: 700,
+          cursor: "pointer",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        {initial}
+      </button>
+      {open && (
+        <div
+          style={{
+            position: "absolute",
+            top: "calc(100% + 8px)",
+            right: 0,
+            zIndex: 30,
+            minWidth: 200,
+            padding: 12,
+            borderRadius: 10,
+            background: "var(--bg-deep)",
+            border: "1px solid var(--border)",
+            boxShadow: "var(--shadow-lg)",
+            display: "grid",
+            gap: 10,
+          }}
+        >
+          <div style={{ fontSize: 12.5, color: "var(--fg-muted)", wordBreak: "break-all" }}>{email}</div>
+          <LogoutForm block />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function TopNav({ user }: { user: NavUser }) {
   const pathname = usePathname();
   const tr = useT();
   const [open, setOpen] = useState(false);
 
-  const isActive = (item: (typeof NAV)[number]) =>
+  const isActive = (item: NavItem) =>
     item.exact ? pathname === item.href : pathname.startsWith(item.href);
 
   // Close the mobile menu on navigation.
@@ -81,6 +167,13 @@ export function TopNav() {
     };
   }, [open]);
 
+  // The login page has its own centered layout — no app chrome.
+  if (pathname === "/login") return null;
+
+  // Admin-only items (Settings) are hidden for non-admins; the middleware also
+  // blocks the route itself, so this is purely to keep the nav honest.
+  const nav = NAV.filter((item) => !item.admin || user?.isAdmin);
+
   return (
     <header
       style={{
@@ -104,15 +197,18 @@ export function TopNav() {
         </span>
       </Link>
 
-      {/* Desktop pill nav (≥1024px). Hidden below 1024 via .topnav-links. */}
-      <nav className="topnav-links">
-        {NAV.map((item) => (
-          <Link key={item.href} href={item.href} style={pillStyle(isActive(item))}>
-            {tr(item.fr, item.en)}
-            {item.beta && <BetaTag />}
-          </Link>
-        ))}
-      </nav>
+      {/* Desktop right group (≥1024px): pill nav + account menu. Hidden below 1024. */}
+      <div className="topnav-right">
+        <nav className="topnav-links">
+          {nav.map((item) => (
+            <Link key={item.href} href={item.href} style={pillStyle(isActive(item))}>
+              {tr(item.fr, item.en)}
+              {item.beta && <BetaTag />}
+            </Link>
+          ))}
+        </nav>
+        {user && <UserMenu email={user.email} />}
+      </div>
 
       {/* Hamburger (only visible < 1024px via .topnav-burger). */}
       <button
@@ -130,7 +226,7 @@ export function TopNav() {
         <>
           <div className="topnav-scrim" onClick={() => setOpen(false)} />
           <nav className="topnav-menu">
-            {NAV.map((item) => (
+            {nav.map((item) => (
               <Link
                 key={item.href}
                 href={item.href}
@@ -141,6 +237,14 @@ export function TopNav() {
                 {item.beta && <BetaTag />}
               </Link>
             ))}
+            {user && (
+              <div style={{ borderTop: "1px solid var(--border)", marginTop: 6, paddingTop: 10, display: "grid", gap: 8 }}>
+                <div style={{ fontSize: 12.5, color: "var(--fg-muted)", padding: "0 4px", wordBreak: "break-all" }}>
+                  {user.email}
+                </div>
+                <LogoutForm block />
+              </div>
+            )}
           </nav>
         </>
       )}
