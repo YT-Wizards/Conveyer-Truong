@@ -417,7 +417,10 @@ export const DEFAULTS: Record<SettingKey, string> = {
   MAGNIFIC_RETRIES: "3",
   MAGNIFIC_CONCURRENCY: "2",
   SMART_ASSIGN: "0",
-  TOPIC_POOL: "0",
+  // On by default: beats sharing a topicKey reuse ONE provider gather per broaden
+  // attempt, cutting Pexels/stock search volume (the main cause of 429 rate limits).
+  // Per-beat vision scoring + usedIds allocation are unchanged.
+  TOPIC_POOL: "1",
   PLAN_QUERY_TRIM: "1",
   YT_ROUTING: "1",
   YT_DEBUG: "0",

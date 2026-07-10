@@ -43,7 +43,30 @@ export async function POST(req: Request) {
     // to a ByteString because the character at index N has a value of 8230").
     const isSecretField = k.includes("KEY") || k.includes("TOKEN");
     if (isSecretField && next.includes("…")) {
-      continue; // keep existing DB value untouched
+      // A secret field came back with a mask. For MULTI-KEY fields (Pexels/69labs
+      // key lists) the value can mix newly-typed real keys with masked placeholders
+      // for untouched existing keys — skipping the whole field would silently DROP
+      // the new key. Re-hydrate each masked entry (first4…last4) from the current DB
+      // value and keep the real ones. Storage format (newline-separated) is unchanged.
+      const existing = (getSetting(k as SettingKey) || "")
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const merged = next
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((entry) => {
+          if (!entry.includes("…")) return entry; // newly typed / edited real key
+          const m = entry.match(/^(.{1,4})…(.{1,4})$/);
+          if (!m) return null;
+          return existing.find((x) => x.startsWith(m[1]) && x.endsWith(m[2])) ?? null;
+        })
+        .filter((x): x is string => x !== null);
+      // Only write when we resolved at least one real key; otherwise leave the DB
+      // untouched (preserves the original "don't overwrite with a broken mask" guard).
+      if (merged.length > 0) setSetting(k as SettingKey, merged.join("\n"));
+      continue;
     }
 
     setSetting(k as SettingKey, next);

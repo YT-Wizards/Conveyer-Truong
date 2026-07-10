@@ -126,8 +126,10 @@ async function pexelsSearch(query: string, runId: string, minDurSec?: number): P
   const wanted = Math.max(globalMin, Math.ceil(minDurSec ?? 0));
   const maxH = Math.max(360, Number(getSetting("STOCK_FOOTAGE_MAX_HEIGHT") || "1080"));
 
+  // perPage 40 (Pexels max 80): one API call either way, but a richer first pool
+  // means fewer broaden re-searches → fewer calls against the 200/hr rate limit.
   const search = (minDuration: number) =>
-    searchPexelsVideos(query, { orientation: orientationSetting(), minDuration, perPage: 15, runId });
+    searchPexelsVideos(query, { orientation: orientationSetting(), minDuration, perPage: 40, runId });
 
   let videos = await search(wanted);
   if (videos.length === 0 && wanted > globalMin) videos = await search(globalMin);

@@ -126,13 +126,16 @@ function updateKeyFromHeaders(state: KeyState, headers: Headers): void {
   }
 }
 
+// The 200/hour limit resets on a rolling hourly window, so a key can never need
+// to wait longer than one hour. Pexels' X-Ratelimit-Reset header, however, is the
+// MONTHLY (20 000) rollover — often days out — so trusting it made us sleep toward
+// a far-future timestamp (clamped to a 75-min ceiling elsewhere). Clamp recovery to
+// at most the hourly window; still honor an earlier header value if one appears.
+const HOURLY_WINDOW_MS = 60 * 60 * 1000;
+
 function markKeyExhausted(state: KeyState): void {
-  // Use the last known reset, else default to one hour from now (Pexels window).
-  if (state.resetAt !== null) {
-    state.exhaustedUntilMs = state.resetAt * 1000 + 5000; // +5s safety
-  } else {
-    state.exhaustedUntilMs = Date.now() + 60 * 60 * 1000;
-  }
+  const fromHeader = state.resetAt !== null ? state.resetAt * 1000 + 5000 : Infinity; // +5s safety
+  state.exhaustedUntilMs = Math.min(fromHeader, Date.now() + HOURLY_WINDOW_MS);
 }
 
 /** Cancel-aware sleep — checks `checkCancelled(runId)` every 5 seconds. */
@@ -153,16 +156,28 @@ function formatLocalTime(epochSec: number): string {
   });
 }
 
+// When all keys are rate-limited we don't sleep the whole cooldown in one shot —
+// we wait in short slices and re-scan the pool each slice, so the run resumes the
+// instant ANY key frees OR a new key is added in Settings (refreshKeyPool re-reads
+// the live setting; getSetting is uncached). Re-scanning is memory + a DB read —
+// zero extra Pexels calls, so it can't cause more 429s.
+const POLL_SLICE_MS = 45_000;
+
 /**
- * Picks an available key. If none are available, sleeps until the
- * earliest-recovering key is ready, then returns it.
+ * Returns an available key. Every wake-up, in order: (1) rebuild the live pool,
+ * (2) try to acquire any already-available key and return it immediately — never
+ * wait while a healthy key exists, (3) only if none are free, sleep ONE short slice
+ * toward the earliest-recovering key, then loop. Resumes on the first key to free
+ * (or be added), honoring each key's own recovery time.
  */
 async function acquireKey(runId?: string): Promise<KeyState> {
+  let pauseLogged = false;
   while (true) {
+    // (1) Rebuild the live pool — picks up recovered AND newly-added keys.
     const keys = refreshKeyPool();
     const now = Date.now();
 
-    // Scan starting at cursor for any key not currently exhausted.
+    // (2) Try to acquire any available key BEFORE computing any wait.
     for (let i = 0; i < keys.length; i++) {
       const idx = (keyPool.cursor + i) % keys.length;
       const k = keys[idx];
@@ -179,7 +194,7 @@ async function acquireKey(runId?: string): Promise<KeyState> {
       }
     }
 
-    // All keys exhausted. Find the one that recovers soonest.
+    // (3) All keys exhausted. Find the one that recovers soonest (per-key time).
     let earliestIdx = 0;
     let earliestUntil = keys[0].exhaustedUntilMs ?? Infinity;
     for (let i = 1; i < keys.length; i++) {
@@ -191,21 +206,27 @@ async function acquireKey(runId?: string): Promise<KeyState> {
     }
     const earliest = keys[earliestIdx];
     const waitMs = Math.max(0, (earliest.exhaustedUntilMs ?? now) - now) + 5000;
-    const cappedWait = Math.min(waitMs, 75 * 60 * 1000);
 
-    if (runId) {
-      const untilLabel = earliest.resetAt !== null ? ` until ${formatLocalTime(earliest.resetAt)}` : "";
-      const minutes = Math.max(1, Math.ceil(cappedWait / 60000));
+    // Log the pause once per episode (not every slice, to avoid log spam).
+    if (runId && !pauseLogged) {
+      pauseLogged = true;
+      const untilLabel =
+        earliest.exhaustedUntilMs != null
+          ? ` (est. ${formatLocalTime(Math.round(earliest.exhaustedUntilMs / 1000))})`
+          : "";
+      const minutes = Math.max(1, Math.ceil(waitMs / 60000));
       log(
         runId,
         "warn",
-        `All ${keys.length} Pexels key${keys.length === 1 ? "" : "s"} rate-limited — pausing ~${minutes} min${untilLabel}, then auto-resume on key #${earliestIdx + 1}`,
+        `All ${keys.length} Pexels key${keys.length === 1 ? "" : "s"} rate-limited — pausing ~${minutes} min${untilLabel}, ` +
+          `auto-resume on the first key to free or be added (re-checking every ${Math.round(POLL_SLICE_MS / 1000)}s)`,
         { stage: "animate" }
       );
     }
 
     keyPool.cursor = earliestIdx;
-    await sleepWithCancel(cappedWait, runId);
+    // Sleep at most one slice, then loop back to (1)/(2) to re-scan.
+    await sleepWithCancel(Math.min(POLL_SLICE_MS, waitMs), runId);
   }
 }
 
@@ -215,11 +236,12 @@ async function acquireKey(runId?: string): Promise<KeyState> {
  * If every key gets exhausted N times → bail (likely monthly quota hit).
  */
 async function pexelsFetch(url: URL | string, runId: string | undefined): Promise<Response> {
-  const keys = refreshKeyPool();
-  const MAX_429_HITS = keys.length * 3;
-
+  refreshKeyPool(); // validate PEXELS_API_KEY is set + populate the pool
+  // Budget grows with the live pool: the bound is re-read each loop (acquireKey
+  // refreshes keyPool every iteration), so adding a key mid-run also extends the
+  // allowed 429 retries — a 1-key run isn't capped at a 1-key budget forever.
   let hits429 = 0;
-  while (hits429 < MAX_429_HITS) {
+  while (hits429 < keyPool.keys.length * 3) {
     const state = await acquireKey(runId);
     const resp = await fetch(url, { headers: { Authorization: state.key } });
 
@@ -254,10 +276,20 @@ async function pexelsFetch(url: URL | string, runId: string | undefined): Promis
   }
 
   throw new Error(
-    `All Pexels keys rate-limited for too long (${MAX_429_HITS} retries) — likely monthly quota exhausted on every key. ` +
+    `All Pexels keys rate-limited for too long (${hits429} retries) — likely monthly quota exhausted on every key. ` +
       `Check https://www.pexels.com/api/`
   );
 }
+
+/** Internals exposed for unit tests only (rate-limit cooldown behavior). */
+export const __testing = {
+  keyPool,
+  refreshKeyPool,
+  markKeyExhausted,
+  acquireKey,
+  HOURLY_WINDOW_MS,
+  POLL_SLICE_MS,
+};
 
 /** Raw search call. Returns up to options.perPage videos, newest first by relevance. */
 export async function searchPexelsVideos(
