@@ -48,6 +48,51 @@ Live logs stream on the run page; the finished MP4 appears there (and on the **J
 
 ---
 
+## Supabase Setup (required — the app is login-gated)
+
+The whole app is private: every page and API is gated behind a login. This is the
+**only** manual setup needed for authentication — the app fails to start with a
+clear message until it's done. Unlike the provider API keys (which you paste into
+**Settings**), Supabase must come from `.env.local` because the auth check runs in
+Edge middleware, before the database is reachable.
+
+**1. Create `.env.local` in the project root** with these two lines:
+
+```bash
+NEXT_PUBLIC_SUPABASE_URL=https://<your-project-ref>.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_...
+```
+
+Use the **publishable** key (safe for the browser, protected by Row-Level
+Security). **Never** put the `sb_secret_...` key here — it's an admin key and any
+`NEXT_PUBLIC_*` value is shipped to the browser. `.env.local` is gitignored.
+
+**2. Create a Supabase project** at [supabase.com](https://supabase.com). Copy the
+**Project URL** and **publishable key** from *Settings → API* into the file above.
+
+**3. Enable Email authentication** — *Authentication → Providers → Email* → enable.
+
+**4. Disable public signups** — in the same Email provider settings, turn **off
+"Enable Sign Ups"**. There is no signup UI; accounts are created by you only.
+
+**5. Create users manually** — *Authentication → Users → Add user* (email +
+password, auto-confirm). One per person who should have access.
+
+**6. Make yourself admin** — edit your user and set **`app_metadata`** to:
+
+```json
+{ "role": "admin" }
+```
+
+Admins get the **Settings** page (where the provider API keys live). Everyone else
+can use the app but Settings is hidden and blocked. Add `http://localhost:3000` (and
+your production HTTPS origin, once deployed) under *Authentication → URL Configuration*.
+
+Restart the dev server after creating/editing `.env.local` (middleware loads once at
+startup). Then open http://localhost:3000 → you'll be sent to `/login` → sign in.
+
+---
+
 ## Stack
 
 - **Next.js 16** (Turbopack) + **React 19** + **TypeScript** + **Tailwind 4**
