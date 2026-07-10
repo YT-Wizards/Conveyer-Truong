@@ -85,18 +85,17 @@ export function GroupCard({ group, values, setValues }: GroupCardProps) {
                   style={{ borderColor: missing ? "var(--danger)" : undefined }}
                 />
               )}
-              {f.key === "LABS69_API_KEY" && values[f.key] && (
-                <div style={{ color: "var(--accent-hover)", fontSize: 12, marginTop: 6 }}>
-                  Detected{" "}
-                  <strong>
-                    {values[f.key].split(/[\n,;]+/).map((k) => k.trim()).filter(Boolean).length}
-                  </strong>{" "}
-                  key
-                  {values[f.key].split(/[\n,;]+/).map((k) => k.trim()).filter(Boolean).length === 1
-                    ? ""
-                    : "s"}
-                </div>
-              )}
+              {/* Multi-key fields (69labs, Pexels) accept several keys separated by
+                  newline/comma/semicolon — the SAME split the backend pool uses. Show
+                  a live count so it's obvious every key was recognized. */}
+              {(f.key === "LABS69_API_KEY" || f.key === "PEXELS_API_KEY") && values[f.key] && (() => {
+                const n = values[f.key].split(/[\n,;]+/).map((k) => k.trim()).filter(Boolean).length;
+                return (
+                  <div style={{ color: "var(--accent-hover)", fontSize: 12, marginTop: 6 }}>
+                    <strong>{n}</strong> key{n === 1 ? "" : "s"} configured — the app rotates between them automatically
+                  </div>
+                );
+              })()}
               <div
                 style={{
                   color: "var(--fg-muted)",

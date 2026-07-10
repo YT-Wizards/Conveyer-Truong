@@ -4,6 +4,7 @@ import { useT } from "../_i18n";
 import { AI_PROVIDERS, VOICE_PROVIDERS } from "@/lib/providers";
 import { useSettings } from "./_components/useSettings";
 import { SettingsField } from "./_components/SettingsField";
+import { KeyListField } from "./_components/KeyListField";
 import { ProviderAiFields } from "./_components/ProviderAiFields";
 import { MagnificBlock } from "./_components/MagnificBlock";
 import { ProviderVoiceFields } from "./_components/ProviderVoiceFields";
@@ -71,7 +72,18 @@ export default function ParametresPage() {
 
         {/* Essential global keys */}
         <div className="grid-2" style={{ gap: 16 }}>
-          <SettingsField label={tr("Pexels — clé API", "Pexels — API key")} settingKey="PEXELS_API_KEY" val={val} set={set} />
+          <KeyListField
+            label={tr("Pexels — clés API", "Pexels — API keys")}
+            settingKey="PEXELS_API_KEY"
+            val={val}
+            set={set}
+            placeholder={tr("Clé Pexels (ex. 563492ad…)", "Pexels key (e.g. 563492ad…)")}
+            addLabel={tr("+ Ajouter une clé", "+ Add another key")}
+            help={tr(
+              "Ajoutez plusieurs clés pour augmenter la limite — l'app alterne automatiquement entre les clés et attend la fin des limites de débit.",
+              "Add several keys to raise the rate-limit ceiling — the app rotates between them automatically and waits out rate limits."
+            )}
+          />
           <SettingsField label={tr("Google Gemini — clé API (requêtes visuelles)", "Google Gemini — API key (visual queries)")} settingKey="GOOGLE_API_KEY" val={val} set={set} />
         </div>
 

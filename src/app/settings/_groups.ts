@@ -141,8 +141,9 @@ export const ALL_GROUPS: Group[] = [
       },
       {
         key: "PEXELS_API_KEY",
-        desc: "Pexels — curated stock video & photos (free, commercial, no attribution). One key per line for several. Get one at pexels.com/api.",
-        examples: "563492ad6f917000010000xxxxxxxxxxxx…",
+        desc: "Pexels — curated stock video & photos (free, commercial, no attribution). Enter ONE key per line: the app automatically rotates between all configured keys and waits out rate limits, so more keys = fewer pauses. Get one free at pexels.com/api.",
+        examples: "563492ad6f917000010000xxxxxxxxxxxx…  (one key per line)",
+        multiline: true,
       },
       {
         key: "PIXABAY_API_KEY",
@@ -422,8 +423,9 @@ export const ALL_GROUPS: Group[] = [
       },
       {
         key: "PEXELS_API_KEY",
-        desc: "Pexels API key — required when STOCK_RATIO_PERCENT > 0. Free tier: 200 req/hour, 20000/month. Paste multiple keys (one per line) to raise the ceiling — the app rotates between them and waits out rate limits. Get one free at pexels.com/api.",
-        examples: "563492ad6f9170000100000xxxxxxxxxxxx…",
+        desc: "Pexels API key — required when STOCK_RATIO_PERCENT > 0. Free tier: 200 req/hour, 20000/month. Enter ONE key per line to raise the ceiling — the app automatically rotates between all configured keys and waits out rate limits. Get one free at pexels.com/api.",
+        examples: "563492ad6f9170000100000xxxxxxxxxxxx…  (one key per line)",
+        multiline: true,
       },
       {
         key: "STOCK_FOOTAGE_ORIENTATION",
