@@ -119,6 +119,7 @@ export async function generateImageUrl(
   aspectRatio = "16:9"
 ): Promise<string> {
   const model = getSetting("KIE_IMAGE_MODEL") || "google/nano-banana";
+  if (runId) checkCancelled(runId); // never start a new billable kie job for a cancelled run
   const created = await kiePost<CreateTaskResp>("/api/v1/jobs/createTask", {
     model,
     input: {
@@ -177,6 +178,7 @@ export async function generateVideoUrl(
 ): Promise<string> {
   const model = getSetting("KIE_VIDEO_MODEL") || "veo3_fast";
   const duration = durationSec <= 4 ? 4 : durationSec <= 6 ? 6 : 8;
+  if (runId) checkCancelled(runId); // never start a new billable kie job for a cancelled run
   const created = await kiePost<CreateTaskResp>("/api/v1/veo/generate", {
     prompt: prompt.slice(0, 5000),
     model,

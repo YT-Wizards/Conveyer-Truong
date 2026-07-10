@@ -74,6 +74,10 @@ export async function generateAvatarClip(
 ): Promise<string> {
   if (!fs.existsSync(audioPath)) throw new Error(`Voiceover not found for HeyGen: ${audioPath}`);
 
+  // Never start a new billable HeyGen job for a cancelled run. This guards the
+  // upload + generate below (the poll loop already checks); without it, beats
+  // still queued in pLimit when the user cancelled would each create a fresh clip.
+  checkCancelled(runId);
   log(runId, "info", `Uploading voiceover to HeyGen (audio asset)`, { stage: "avatar_video" });
   const asset = await uploadWithRetry(runId, audioPath);
   const audioAssetId = asset.id;
@@ -95,6 +99,9 @@ export async function generateAvatarClip(
     title: opts.title || `Avatar ${runId.slice(0, 8)}`,
   };
 
+  // Re-check between upload and the (billable) generate — the upload+retries may
+  // have spanned a cancellation.
+  checkCancelled(runId);
   const videoId = await createWithRetry(runId, body);
   log(runId, "info", `HeyGen video queued (${videoId.slice(0, 10)}…) — waiting for render`, {
     stage: "avatar_video",
@@ -130,6 +137,7 @@ async function createWithRetry(runId: string, body: unknown): Promise<string> {
           stage: "avatar_video",
         });
         await new Promise((r) => setTimeout(r, wait));
+        checkCancelled(runId); // don't re-submit a billable generate for a cancelled run
         continue;
       }
       throw e;
@@ -185,6 +193,7 @@ async function uploadWithRetry(runId: string, audioPath: string): Promise<Heygen
           stage: "avatar_video",
         });
         await new Promise((r) => setTimeout(r, wait));
+        checkCancelled(runId); // stop re-uploading for a cancelled run
         continue;
       }
       throw new Error(`HeyGen audio upload failed after ${attempt} attempt(s): ${lastErr}`);

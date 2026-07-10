@@ -6,6 +6,7 @@ import { getSetting } from "../settings";
 import { pLimit } from "../plimit";
 import { resolveFfmpeg } from "../ffmpeg-bin";
 import { log } from "../logger";
+import { checkCancelled } from "../cancellation";
 import { kenBurns } from "./ken-burns";
 import { animateScene } from "./img2vid";
 import { labs69Image } from "./image-gen";
@@ -2581,6 +2582,10 @@ export async function acquireVisual(
   usedIds: Set<string>,
   opts: { aiStyle?: string; resolution?: string; videoContext?: string; topicPool?: TopicPool } = {}
 ): Promise<VisualResult> {
+  // A cancelled run must not start ANY new per-beat work (not even a free stock
+  // search or a billable AI generation). This runs when pLimit opens a slot for
+  // this beat's thunk — i.e. after the user may have already cancelled.
+  checkCancelled(runId);
   const beatDurSec = Math.max(0.8, (beat.endMs - beat.startMs) / 1000);
   if (beat.source === "real") {
     // Stock-impossibility detector: skip real retrieval for queries stock libraries

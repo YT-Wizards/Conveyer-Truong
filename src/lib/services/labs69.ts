@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { getSetting } from "../settings";
 import { log, type LogLevel } from "../logger";
+import { checkCancelled } from "../cancellation";
 
 /**
  * 69labs.vip API client with multi-key pool support.
@@ -182,6 +183,7 @@ async function postJsonWithKey<T>(
         );
       }
       await sleep(waitMs);
+      if (ctx) checkCancelled(ctx.runId); // don't resume a rate-limited create for a cancelled run
       continue;
     }
 
@@ -222,6 +224,7 @@ export async function createTtsJob(opts: {
   /** Optional — enables rate-limit (429) wait logging into the run log. */
   runId?: string;
 }): Promise<string> {
+  if (opts.runId) checkCancelled(opts.runId); // never start a new billable 69labs job for a cancelled run
   const key = pool.pick();
   const ctx = opts.runId ? { runId: opts.runId, stage: "tts" } : undefined;
   try {
@@ -269,7 +272,10 @@ export async function createImageJob(opts: {
   aspectRatio?: string;
   resolution?: string;
   imageUrls?: string[];
+  /** Optional — lets a cancelled run skip creating a new billable job. */
+  runId?: string;
 }): Promise<string> {
+  if (opts.runId) checkCancelled(opts.runId); // never start a new billable 69labs job for a cancelled run
   const key = pool.pick();
   try {
     const body: Record<string, unknown> = { prompt: opts.prompt };
@@ -315,6 +321,7 @@ export async function createVideoJob(opts: {
   /** Optional — enables rate-limit (429) wait logging into the run log. */
   runId?: string;
 }): Promise<string> {
+  if (opts.runId) checkCancelled(opts.runId); // never start a new billable 69labs job for a cancelled run
   // Pick a key — but if we're chaining off an existing image job, reuse its key
   let key: string;
   if (opts.imageJobId && jobKeyMap.has(opts.imageJobId)) {
@@ -362,6 +369,7 @@ export async function pollJob(
   const key = keyFor(jobId);
   const start = Date.now();
   while (true) {
+    checkCancelled(runId); // stop polling a cancelled run (the job is abandoned)
     const r = await fetch(`${BASE}/${kind}/status/${jobId}`, { headers: authHeadersFor(key) });
     if (!r.ok) {
       // A 429 on the status endpoint is transient — back off and keep polling

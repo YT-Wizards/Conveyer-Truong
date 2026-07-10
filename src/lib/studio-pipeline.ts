@@ -184,7 +184,12 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
     // Writing from the parallel .map callbacks is safe — JS is single-threaded.
     const actualSource = new Map<number, "real" | "ai">();
 
-    const renderBeats: RenderBeat[] = await Promise.all(
+    // Promise.allSettled (not Promise.all): when the run is cancelled mid-batch,
+    // beats reject with CancelledError. allSettled awaits ALL of them so in-flight
+    // beats wind down cleanly and no late rejection becomes an unhandledRejection
+    // (Promise.all would reject on the first and orphan the siblings). We surface
+    // the cancel via the explicit checkCancelled right after.
+    const settledBeats = await Promise.allSettled(
       beats.map(async (beat): Promise<RenderBeat> => {
         let visualPath: string | null = null;
         let avatarClipPath: string | null = null;
@@ -197,6 +202,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
             visualPath = res.path;
             actualSource.set(beat.index, res.kind === "ai" ? "ai" : "real");
           } catch (e) {
+            if (e instanceof CancelledError) throw e; // cancel aborts the beat — never fall back to more work
             log(runId, "warn", `Beat ${beat.index} visual failed (${(e as Error).message.slice(0, 120)}) — will reuse a neighbour`, {
               stage: "visual",
             });
@@ -217,6 +223,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
             recordHeygen(runId, Math.max(0, (beat.endMs - beat.startMs) / 1000));
             avatarClipPath = clip;
           } catch (e) {
+            if (e instanceof CancelledError) throw e; // cancel aborts the beat — never degrade to a new b-roll call
             // Surface undici's hidden `.cause.code` (ETIMEDOUT/ECONNRESET/EAI_AGAIN/…),
             // otherwise a network failure only ever shows as the opaque "fetch failed".
             const err = e as Error & { cause?: { code?: string; message?: string } };
@@ -232,7 +239,8 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
                 const res = await limitVisual(() => acquireVisual(runId, { ...beat, source: beat.source }, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext, topicPool }));
                 visualPath = res.path;
                 actualSource.set(beat.index, res.kind === "ai" ? "ai" : "real");
-              } catch {
+              } catch (e) {
+                if (e instanceof CancelledError) throw e; // cancel aborts the beat
                 visualPath = null; // filled from the nearest good visual after all beats resolve
               }
             }
@@ -244,7 +252,15 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
       })
     );
     const tAcquire = Date.now();
+    // If the run was cancelled, beats rejected with CancelledError — throw now
+    // (caught below as a clean cancel) before touching any results.
     checkCancelled(runId);
+    // Non-cancel runs never reject (every per-beat error is handled inline and
+    // returns a RenderBeat). Surface any unexpected rejection as a real error.
+    const renderBeats: RenderBeat[] = settledBeats.map((s) => {
+      if (s.status === "fulfilled") return s.value;
+      throw s.reason;
+    });
 
     // 3b. No black screens: any non-avatar beat whose visual failed reuses the
     // NEAREST beat that has a visual (carry-over) instead of a dark placeholder.

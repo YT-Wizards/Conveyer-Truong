@@ -168,6 +168,7 @@ async function runMagnificTask(
   body: unknown,
   opts: { label: string; deadlineMs: number }
 ): Promise<string> {
+  if (runId) checkCancelled(runId); // never start a new billable Magnific job for a cancelled run
   const created = await magnificPost<TaskResp>(runId, postPath, body, opts.label);
   const taskId = created.data?.task_id;
   if (!taskId) throw new Error(`Magnific ${opts.label} returned no task_id: ${JSON.stringify(created).slice(0, 200)}`);

@@ -5,6 +5,7 @@ import { getPrompt } from "../prompts";
 import { log } from "../logger";
 import type { Scene } from "./scene-split";
 import { createVideoJob, pollJob, downloadJob, cancelJob, releaseJob } from "./labs69";
+import { CancelledError } from "../cancellation";
 
 /**
  * Generates a short video clip for a scene.
@@ -144,6 +145,11 @@ async function labs69Img2Vid(
       await downloadJob("videos", jobId, outPath);
       return;
     } catch (e) {
+      // A user cancel must abort — never retry into a new billable job.
+      if (e instanceof CancelledError) {
+        if (lastJobId) releaseJob(lastJobId);
+        throw e;
+      }
       lastErr = e;
       const msg = e instanceof Error ? e.message : String(e);
       if (lastJobId) {

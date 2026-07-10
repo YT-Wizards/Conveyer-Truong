@@ -5,6 +5,7 @@ import { getPrompt } from "../prompts";
 import { log } from "../logger";
 import type { Scene } from "./scene-split";
 import { createImageJob, pollJob, downloadJob, cancelJob, releaseJob } from "./labs69";
+import { checkCancelled, CancelledError } from "../cancellation";
 
 export interface ImageResult {
   /** Path to the png file. */
@@ -78,7 +79,7 @@ export async function labs69Image(runId: string, prompt: string, outPath: string
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
-      const jobId = await createImageJob({ prompt, model, aspectRatio, resolution });
+      const jobId = await createImageJob({ prompt, model, aspectRatio, resolution, runId });
       lastJobId = jobId;
       log(
         runId,
@@ -90,6 +91,11 @@ export async function labs69Image(runId: string, prompt: string, outPath: string
       await downloadJob("images", jobId, outPath);
       return jobId;
     } catch (e) {
+      // A user cancel must abort — never retry into a new billable job.
+      if (e instanceof CancelledError) {
+        if (lastJobId) releaseJob(lastJobId);
+        throw e;
+      }
       lastErr = e;
       const msg = e instanceof Error ? e.message : String(e);
 

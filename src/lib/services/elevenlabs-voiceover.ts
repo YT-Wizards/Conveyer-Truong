@@ -16,6 +16,7 @@ import {
   isVoiceRejection,
   classifyVoiceError,
 } from "./elevenlabs-voices";
+import { checkCancelled } from "../cancellation";
 
 /**
  * ElevenLabs full-script voiceover WITH word timings.
@@ -369,6 +370,7 @@ async function synthesizeElevenLabs(
   let offsetMs = 0;
 
   for (let i = 0; i < chunks.length; i++) {
+    checkCancelled(runId); // stop synthesizing further billable chunks once cancelled
     const text = chunks[i].trim();
     if (!text) continue;
     const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}/with-timestamps?output_format=mp3_44100_128`;
