@@ -95,7 +95,9 @@ export async function POST(req: Request) {
     } catch (e) {
       return NextResponse.json({ error: (e as Error).message }, { status: 409 });
     }
-    updateAvatar(importedId, { heygen_id: importHeygenId, preview_url: check.previewUrl ?? null, status: "ready", error: null });
+    // For a trained-group id, verify resolves it to a renderable look avatar_id — store
+    // that (the group id itself isn't a usable video handle); plain ids store as-is.
+    updateAvatar(importedId, { heygen_id: check.resolvedId ?? importHeygenId, preview_url: check.previewUrl ?? null, status: "ready", error: null });
     return NextResponse.json(getAvatar(importedId));
   }
 

@@ -14,39 +14,100 @@ import {
 } from "./heygen-client";
 
 /**
- * Verify that a HeyGen avatar / talking-photo id actually exists on the account
- * (GET /v2/avatar/{id}/details) BEFORE we register an imported avatar as "ready", so "Ready"
- * means "real + checked". Returns the DETECTED engine when found (import then
- * auto-corrects the type), `engine: null` when the id is definitively absent from
- * a real list (→ reject the import), or `checked: false` when we couldn't verify
- * (network / unexpected shape) so the caller registers it unverified rather than
- * false-rejecting a valid id.
+ * Verify that a HeyGen avatar id actually exists on the account BEFORE we register an
+ * imported avatar as "ready" (so "Ready" means "real + checked"), and return the
+ * detected engine plus a renderable handle.
+ *
+ * HeyGen ids come in three shapes across two endpoints:
+ *  - a plain avatar or a Talking Photo → GET /v2/avatar/{id}/details (200 + type).
+ *  - a TRAINED "Photo Avatar Group" id (what HeyGen shows for Avatar IV / trained
+ *    avatars) → /v2/avatar/{id}/details 404s for these; the group only resolves via
+ *    GET /v2/avatar_group/{id}/avatars. A group id isn't renderable on its own, so we
+ *    resolve it to its first completed LOOK's avatar_id, returned as `resolvedId` —
+ *    the handle the caller should actually store.
+ *
+ * Returns the detected `engine`; `checked: true` + `engine: null` when the id is
+ * definitively absent from every avatar type (→ reject the import); `authError` on a
+ * bad key; or `checked: false` when we couldn't verify (network hiccup) so the caller
+ * registers it unverified rather than false-rejecting a valid id.
  */
 export async function verifyHeygenAvatar(
   heygenId: string
-): Promise<{ engine: AvatarEngine | null; checked: boolean; authError?: boolean; previewUrl?: string | null }> {
+): Promise<{ engine: AvatarEngine | null; checked: boolean; authError?: boolean; previewUrl?: string | null; resolvedId?: string | null }> {
+  // 1) Direct lookup — resolves a plain avatar OR a talking photo (fast, definitive).
+  const direct = await avatarDetails(heygenId);
+  if (direct.kind === "found") return { engine: direct.engine, checked: true, previewUrl: direct.previewUrl };
+  if (direct.kind === "auth") return { engine: null, checked: false, authError: true };
+  if (direct.kind === "unverifiable") return { engine: null, checked: false }; // fail open — don't block a maybe-valid id
+
+  // 2) direct.kind === "absent" (404): the id may be a trained Photo Avatar GROUP
+  //    (Avatar IV / trained avatars), which the single-avatar endpoint can't see.
+  //    Resolve the group to its first completed look — the actual renderable handle.
+  let lookId: string | null;
   try {
-    // Single-avatar lookup: ~0.5s and definitive (200 = exists, 404 = not). The full
-    // /v2/avatars list is ~24s on large accounts (1000+ avatars), which intermittently
-    // exceeded the request timeout and fell open — letting fake ids through unverified.
+    lookId = await firstCompletedLook(heygenId); // null = definitively not a group
+  } catch {
+    return { engine: null, checked: false }; // transient during group resolution → fail open
+  }
+  if (lookId) {
+    const look = await avatarDetails(lookId);
+    const engine: AvatarEngine = look.kind === "found" ? look.engine : "photo_avatar_group";
+    const previewUrl = look.kind === "found" ? look.previewUrl : null;
+    return { engine, checked: true, previewUrl, resolvedId: lookId };
+  }
+
+  // 3) Not an avatar, a talking photo, or a group → genuinely absent → reject.
+  return { engine: null, checked: true };
+}
+
+type DetailsResult =
+  | { kind: "found"; engine: AvatarEngine; previewUrl: string | null }
+  | { kind: "absent" } // definitive 404 — try the group path, else reject
+  | { kind: "auth" } // bad key — surface it
+  | { kind: "unverifiable" }; // network / 5xx / empty body — fail open
+
+/**
+ * GET /v2/avatar/{id}/details — resolves plain avatars and talking photos. ~0.5s and
+ * definitive (200 = exists, 404 = not). We use it instead of the full /v2/avatars list
+ * (~24s on large accounts, which intermittently timed out and fell open).
+ */
+async function avatarDetails(id: string): Promise<DetailsResult> {
+  try {
     const resp = await heygenGet<{ data?: { type?: string; preview_image_url?: string } | null }>(
-      `/v2/avatar/${encodeURIComponent(heygenId)}/details`
+      `/v2/avatar/${encodeURIComponent(id)}/details`
     );
     const d = resp.data;
-    if (d) {
-      const engine: AvatarEngine = d.type === "talking_photo" ? "talking_photo" : "photo_avatar_group";
-      return { engine, checked: true, previewUrl: d.preview_image_url ?? null };
-    }
-    return { engine: null, checked: false }; // 200 but empty → unverifiable, don't false-reject
+    if (!d) return { kind: "unverifiable" }; // 200 but empty → don't false-reject
+    const engine: AvatarEngine = d.type === "talking_photo" ? "talking_photo" : "photo_avatar_group";
+    return { kind: "found", engine, previewUrl: d.preview_image_url ?? null };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    if (/\b404\b|not found/i.test(msg)) return { engine: null, checked: true }; // definitively absent → reject
-    // A bad HeyGen key (401/403) is a hard failure, not a transient blip (the avatar
-    // wouldn't render either) — surface it. Other errors (network / 5xx) fail open so a
-    // valid id is never blocked by a momentary hiccup.
-    const authError = /\b401\b|\b403\b|unauthorized|forbidden/i.test(msg);
-    return { engine: null, checked: false, authError };
+    if (/\b401\b|\b403\b|unauthorized|forbidden/i.test(msg)) return { kind: "auth" };
+    if (/\b404\b|not found/i.test(msg)) return { kind: "absent" };
+    return { kind: "unverifiable" }; // network / 5xx → fail open
   }
+}
+
+/**
+ * Resolve a HeyGen Photo Avatar GROUP id to its first completed look's avatar_id (a
+ * renderable handle). Returns null when the id is definitively NOT a group — HeyGen
+ * answers "Avatar group not found" (HTTP 400/404). Re-throws transient errors (5xx /
+ * network) so the caller can fail open instead of false-rejecting a real group.
+ */
+async function firstCompletedLook(groupId: string): Promise<string | null> {
+  let resp: { data?: { avatar_list?: { id?: string; status?: string }[] } };
+  try {
+    resp = await heygenGet<{ data?: { avatar_list?: { id?: string; status?: string }[] } }>(
+      `/v2/avatar_group/${encodeURIComponent(groupId)}/avatars`
+    );
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/\b400\b|\b404\b|not found/i.test(msg)) return null; // definitively not a group
+    throw e; // transient — let the caller fail open
+  }
+  const looks = resp.data?.avatar_list ?? [];
+  const ready = looks.find((l) => l.id && l.status === "completed") ?? looks.find((l) => l.id);
+  return ready?.id ?? null;
 }
 
 /**
