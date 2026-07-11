@@ -501,18 +501,6 @@ html[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
   align-items: center;
   gap: 4px;
 }
-/* Right-side desktop group (nav pills + user menu). Mirrors .topnav-links
-   visibility: shown ≥1024, hidden below (the hamburger takes over). */
-.topnav-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-@media (max-width: 1023px) {
-  .topnav-right {
-    display: none;
-  }
-}
 .topnav-burger {
   display: none; /* desktop: hidden */
   align-items: center;

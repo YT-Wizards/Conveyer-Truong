@@ -2,8 +2,6 @@ import "./globals.css";
 import type { ReactNode } from "react";
 import { TopNav } from "./_topnav";
 import { LangProvider } from "./_i18n";
-import { createClient } from "@/lib/supabase/server";
-import { isAdmin } from "@/lib/supabase/roles";
 
 export const metadata = {
   title: "Faceless Video Generator",
@@ -23,24 +21,14 @@ export const viewport = {
 // layout breaks hydration, so it must NOT go there.
 const themeScript = `try{if(localStorage.getItem('theme')==='light'){document.documentElement.setAttribute('data-theme','light');}}catch(e){}`;
 
-export default async function RootLayout({ children }: { children: ReactNode }) {
-  // Resolve the current user once for the whole shell — the middleware already
-  // gates access, so this only drives the nav (user menu + admin-only Settings).
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  const navUser = user
-    ? { email: user.email ?? "", isAdmin: isAdmin(user) }
-    : null;
-
+export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
       <body>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
         <LangProvider>
           <div style={{ display: "flex", flexDirection: "column", minHeight: "100vh" }}>
-            <TopNav user={navUser} />
+            <TopNav />
             <main style={{ flex: 1, minWidth: 0, display: "flex", justifyContent: "center" }}>
               <div className="app-main">
                 {children}
