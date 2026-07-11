@@ -14,7 +14,7 @@ const NAV: NavItem[] = [
   { href: "/chaines", fr: "Chaînes", en: "Channels" },
   { href: "/jobs", fr: "Jobs", en: "Jobs" },
   { href: "/costs", fr: "Coûts", en: "Costs", beta: true },
-  { href: "/parametres", fr: "Paramètres", en: "Settings", admin: true },
+  { href: "/parametres", fr: "Paramètres", en: "Settings" },
 ];
 
 /** Small "beta" tag next to an in-development nav item (Costs — estimated figures). */
@@ -170,8 +170,9 @@ export function TopNav({ user }: { user: NavUser }) {
   // The login page has its own centered layout — no app chrome.
   if (pathname === "/login") return null;
 
-  // Admin-only items (Settings) are hidden for non-admins; the middleware also
-  // blocks the route itself, so this is purely to keep the nav honest.
+  // Dormant role seam: no item is admin-gated right now (Settings is visible to
+  // every logged-in user). To re-restrict an item to admins later, add `admin: true`
+  // to it here AND restore the admin block in src/middleware.ts.
   const nav = NAV.filter((item) => !item.admin || user?.isAdmin);
 
   return (

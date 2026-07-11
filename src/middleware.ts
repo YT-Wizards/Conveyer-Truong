@@ -1,6 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { updateSession } from "@/lib/supabase/middleware";
-import { isAdmin } from "@/lib/supabase/roles";
 
 /**
  * The ONE place auth is enforced. No page or API route implements its own check.
@@ -11,20 +10,16 @@ import { isAdmin } from "@/lib/supabase/roles";
  *  - Unauthenticated + page    → redirect to /login?redirect=<original path+query>
  *    so deep links survive the round-trip.
  *  - Authenticated on /login   → redirect to /.
- *  - Admin gate: the Settings surfaces expose provider API keys, so a non-admin
- *    hitting /parametres|/settings|/advanced is redirected to /, and
- *    /api/settings returns 401.
+ *
+ * There is intentionally NO admin gate: every logged-in user can reach Settings
+ * (/parametres, /settings, /advanced, /api/settings). To restore admin-only
+ * Settings later, re-add an `if (!isAdmin(user)) { … }` block here (import isAdmin
+ * from @/lib/supabase/roles) plus `admin: true` on the item in src/app/_topnav.tsx.
  *
  * Cookie note: updateSession refreshes the session cookie onto its response. When
  * we redirect/deny instead, we copy those cookies onto our own response so the
  * refreshed session is never dropped.
  */
-
-const ADMIN_PAGES = ["/parametres", "/settings", "/advanced"];
-
-function isAdminPage(pathname: string): boolean {
-  return ADMIN_PAGES.some((p) => pathname === p || pathname.startsWith(p + "/"));
-}
 
 function withCookies(from: NextResponse, to: NextResponse): NextResponse {
   for (const cookie of from.cookies.getAll()) {
@@ -67,22 +62,7 @@ export async function middleware(request: NextRequest) {
     return withCookies(response, NextResponse.redirect(url));
   }
 
-  // Authenticated but not admin: block the Settings surfaces.
-  if (!isAdmin(user)) {
-    if (pathname === "/api/settings") {
-      return withCookies(
-        response,
-        NextResponse.json({ error: "Forbidden" }, { status: 401 })
-      );
-    }
-    if (isAdminPage(pathname)) {
-      const url = request.nextUrl.clone();
-      url.pathname = "/";
-      url.search = "";
-      return withCookies(response, NextResponse.redirect(url));
-    }
-  }
-
+  // Authenticated: full access (no admin sub-gate — see header comment).
   return response;
 }
 
