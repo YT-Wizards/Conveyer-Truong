@@ -160,7 +160,7 @@ describe("providerBillingMode — the single read-side classifier", () => {
     expect(providerBillingMode("HeyGen")).toBe("subscription"); // case-insensitive
   });
   it("metered providers → payg (raw strings may carry a ':model' suffix)", () => {
-    expect(providerBillingMode("gemini:gemini-2.5-flash")).toBe("payg");
+    expect(providerBillingMode("gemini:gemini-3.5-flash")).toBe("payg");
     expect(providerBillingMode("kie:veo")).toBe("payg");
     expect(providerBillingMode("kie:nano-banana")).toBe("payg");
     expect(providerBillingMode("69labs")).toBe("payg");
@@ -177,7 +177,7 @@ describe("monthly reconciliation — Total = Fixed + Variable, subs excluded fro
   it("classifier splits a ledger so no subscription euro leaks into Variable", () => {
     // A month of raw ledger rows (as run_costs stores them).
     const monthRows = [
-      { provider: "gemini:gemini-2.5-flash", amountEur: 0.71 },
+      { provider: "gemini:gemini-3.5-flash", amountEur: 0.71 },
       { provider: "kie:nano-banana", amountEur: 0.5 },
       { provider: "elevenlabs", amountEur: 1.23 }, // subscription — must NOT count
       { provider: "heygen", amountEur: 0.61 }, // subscription — must NOT count

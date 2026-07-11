@@ -92,13 +92,20 @@ export function priceElevenlabs(chars: number): PricedUsage {
  * Vision image tokens are already included in promptTokenCount by the API, so
  * the same formula prices both text and vision calls correctly.
  *
- * Rates default to Gemini 2.5 Flash (the configured planner/rerank/vision
- * model). The fail-over ladder (2.5-flash-lite) is cheaper, so pricing a rare
- * fallback call at the 2.5-flash rate is a small, conservative over-count.
+ * The app uses two Gemini models at very different rates, so pricing is per
+ * category: geminiText (planner/rerank) is priced at the gemini-3.5-flash rate,
+ * geminiVision (frame/crop scoring) at the cheaper gemini-3.1-flash-lite rate.
  */
-export function priceGeminiTokens(promptTokens: number, outputTokens: number): { amountEur: number; estimated: boolean } {
-  const inUsd = (Math.max(0, promptTokens) / 1_000_000) * num("COST_GEMINI_IN_USD_PER_1M", 0.3);
-  const outUsd = (Math.max(0, outputTokens) / 1_000_000) * num("COST_GEMINI_OUT_USD_PER_1M", 2.5);
+export function priceGeminiTokens(
+  promptTokens: number,
+  outputTokens: number,
+  category: "geminiText" | "geminiVision" = "geminiText"
+): { amountEur: number; estimated: boolean } {
+  const lite = category === "geminiVision";
+  const inRate = lite ? num("COST_GEMINI_LITE_IN_USD_PER_1M", 0.25) : num("COST_GEMINI_IN_USD_PER_1M", 1.5);
+  const outRate = lite ? num("COST_GEMINI_LITE_OUT_USD_PER_1M", 1.5) : num("COST_GEMINI_OUT_USD_PER_1M", 9.0);
+  const inUsd = (Math.max(0, promptTokens) / 1_000_000) * inRate;
+  const outUsd = (Math.max(0, outputTokens) / 1_000_000) * outRate;
   return { amountEur: usdToEur(inUsd + outUsd), estimated: true };
 }
 

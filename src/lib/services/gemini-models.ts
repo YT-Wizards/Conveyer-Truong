@@ -5,11 +5,16 @@
  * WHY THIS FILE EXISTS
  * Google retires models on a schedule. gemini-2.0-flash and gemini-2.0-flash-lite
  * were retired 2026-06-01 and now return a permanent 404 ("model not found for API
- * version v1beta"). Previously the failover ladder was hardcoded inline in
- * studio-plan.ts and still listed those dead models, so every failover walked onto
- * a 404. To survive the NEXT retirement, the model roster lives in exactly ONE
- * place: edit `SUPPORTED_GEMINI_MODELS` (and, if you like, `RETIRED_GEMINI_MODELS`)
- * here and every retry path updates at once.
+ * version v1beta"). gemini-2.5-flash / -flash-lite / -pro are next: earliest
+ * shutdown 2026-10-16 (Google's named replacements: gemini-3.5-flash and
+ * gemini-3.1-flash-lite). To survive each retirement the model roster lives in
+ * exactly ONE place: edit `SUPPORTED_GEMINI_MODELS` (and, if you like,
+ * `RETIRED_GEMINI_MODELS`) here and every retry path updates at once.
+ *
+ * NOTE the 2.5 models are NOT in RETIRED yet — they still work until 2026-10-16,
+ * and because the live fallbacks below are already the 3.x models, any lingering
+ * 2.5 config auto-fails-over to 3.x the moment it 404s. Add them to RETIRED near
+ * the shutdown date if you want to stop using them early.
  */
 
 /**
@@ -20,8 +25,8 @@
  * To migrate on a future Google retirement: change ONLY this array.
  */
 export const SUPPORTED_GEMINI_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-2.5-flash-lite",
+  "gemini-3.5-flash",
+  "gemini-3.1-flash-lite",
 ] as const;
 
 /**

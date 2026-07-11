@@ -66,7 +66,7 @@ export function recordGemini(
   outputTokens: number,
   model: string
 ): void {
-  const { amountEur, estimated } = priceGeminiTokens(promptTokens, outputTokens);
+  const { amountEur, estimated } = priceGeminiTokens(promptTokens, outputTokens, category);
   record(runId, {
     provider: `gemini:${model}`,
     category,

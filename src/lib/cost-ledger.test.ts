@@ -26,8 +26,10 @@ beforeAll(async () => {
   setSetting("COST_USD_TO_EUR", "1");
   setSetting("COST_ELEVENLABS_TIER", "Custom");
   setSetting("COST_ELEVENLABS_USD_PER_1K_CHARS", "0.22");
-  setSetting("COST_GEMINI_IN_USD_PER_1M", "0.30");
+  setSetting("COST_GEMINI_IN_USD_PER_1M", "0.30"); // geminiText (planner) rate
   setSetting("COST_GEMINI_OUT_USD_PER_1M", "2.50");
+  setSetting("COST_GEMINI_LITE_IN_USD_PER_1M", "0.25"); // geminiVision (flash-lite) rate
+  setSetting("COST_GEMINI_LITE_OUT_USD_PER_1M", "1.50");
   setSetting("COST_KIE_IMAGE_USD", "0.02");
   setSetting("COST_KIE_VEO_USD_PER_SEC", "0.40");
   setSetting("COST_HEYGEN_TIER", "Custom");
@@ -40,8 +42,8 @@ beforeAll(async () => {
 describe("cost ledger integration", () => {
   it("records every provider and aggregates per-run buckets + total", () => {
     ledger.recordElevenlabs(RUN, 1000); // 1000/1000 × 0.22            = 0.22
-    ledger.recordGemini(RUN, "geminiText", 1_000_000, 0, "gemini-2.5-flash"); // 1M in × 0.30 = 0.30
-    ledger.recordGemini(RUN, "geminiVision", 0, 1_000_000, "gemini-2.5-flash"); // 1M out × 2.50 = 2.50
+    ledger.recordGemini(RUN, "geminiText", 1_000_000, 0, "gemini-3.5-flash"); // 1M in × 0.30 = 0.30
+    ledger.recordGemini(RUN, "geminiVision", 0, 1_000_000, "gemini-3.1-flash-lite"); // 1M out × LITE 1.50 = 1.50
     ledger.recordKieImage(RUN, 3); // 3 × 0.02                          = 0.06
     ledger.recordKieVeo(RUN, 5); // 5 × 0.40                            = 2.00
     ledger.recordHeygen(RUN, 60); // 60s/60 × 1.90                      = 1.90
@@ -51,10 +53,10 @@ describe("cost ledger integration", () => {
     expect(b).toBeDefined();
     expect(b!.elevenlabs).toBeCloseTo(0.22, 6);
     expect(b!.geminiText).toBeCloseTo(0.3, 6);
-    expect(b!.geminiVision).toBeCloseTo(2.5, 6);
+    expect(b!.geminiVision).toBeCloseTo(1.5, 6);
     // aiProviders bucket = kie image + kie veo + heygen + 69labs
     expect(b!.aiProviders).toBeCloseTo(0.06 + 2.0 + 1.9 + 1.0, 6); // 4.96
-    expect(b!.total).toBeCloseTo(0.22 + 0.3 + 2.5 + 4.96, 6); // 7.98
+    expect(b!.total).toBeCloseTo(0.22 + 0.3 + 1.5 + 4.96, 6); // 6.98
   });
 
   it("overview total = sum of every run's total (the /api/costs computation)", () => {
@@ -63,10 +65,10 @@ describe("cost ledger integration", () => {
 
     const agg = ledger.aggregateCostsByRun();
     expect(agg.get(RUN2)!.total).toBeCloseTo(0.95, 6);
-    expect(agg.get(RUN)!.total).toBeCloseTo(7.98, 6); // prior run unaffected
+    expect(agg.get(RUN)!.total).toBeCloseTo(6.98, 6); // prior run unaffected
 
     const overviewTotal = [...agg.values()].reduce((s, x) => s + x.total, 0);
-    expect(overviewTotal).toBeCloseTo(7.98 + 0.95, 6); // 8.93
+    expect(overviewTotal).toBeCloseTo(6.98 + 0.95, 6); // 7.93
   });
 
   it("69labs honors its configured rate (regression: was hardcoded €0)", () => {

@@ -228,7 +228,7 @@ export const ALL_GROUPS: Group[] = [
       {
         key: "SCENE_SPLIT_MODEL",
         desc: "Specific model id. For Google, the `-latest` alias auto-tracks the current stable Flash. For Anthropic use the full model id.",
-        examples: "gemini-flash-latest, gemini-2.5-flash, gemini-2.5-pro",
+        examples: "gemini-3.5-flash, gemini-3.1-flash-lite, gemini-3.1-pro-preview",
       },
     ],
   },

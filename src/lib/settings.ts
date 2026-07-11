@@ -30,7 +30,7 @@ export const SETTING_KEYS = [
 
   // ── Scene splitting (LLM) ─────────────────────────────────────────
   "SCENE_SPLIT_PROVIDER",    // google | anthropic
-  "SCENE_SPLIT_MODEL",       // e.g. gemini-2.5-flash, claude-sonnet-4-6
+  "SCENE_SPLIT_MODEL",       // e.g. gemini-3.5-flash, claude-sonnet-4-6
 
   // ── Text-to-Speech ────────────────────────────────────────────────
   "TTS_PROVIDER",            // heygen (default) | 69labs | elevenlabs | openai | minimax
@@ -110,7 +110,7 @@ export const SETTING_KEYS = [
   "FOOTAGE_SOURCES",           // CSV priority list: pexels,pixabay,openverse,wikimedia
   "REAL_MATCH_THRESHOLD",      // 0–100. >0 = Gemini scores how well each stock hit matches the query; hits below the bar are skipped (falls back to AI). 0 = off.
   "AI_MATCH_THRESHOLD",        // 0–100. Early-exit bar for AI image regeneration. Empty = REAL_MATCH_THRESHOLD / 75. (AI typically scores 68–78, so a lower bar avoids wasted regens.)
-  "VISION_MATCH_MODEL",        // Gemini model used to visually score footage candidates (vision). Empty = SCENE_SPLIT_MODEL / gemini-2.5-flash.
+  "VISION_MATCH_MODEL",        // Gemini model used to visually score footage candidates (vision). Default gemini-3.1-flash-lite (cheap/fast); empty = inherit SCENE_SPLIT_MODEL.
   "AI_REGEN_ATTEMPTS",         // 1–3. AI images are scored like real footage; below REAL_MATCH_THRESHOLD they regenerate up to this many tries (default 2). 1 = off.
   "PIXABAY_API_KEY",           // Pixabay (images + videos). Free, no attribution.
   "OPENVERSE_TOKEN",           // Optional Openverse bearer token for higher rate limits
@@ -203,9 +203,13 @@ export const SETTING_KEYS = [
   // and their metered € is never displayed. pricing.ts still reads these to fill the
   // (ignored) run_costs.amount_eur, but no shown number depends on them anymore.
   "COST_ELEVENLABS_USD_PER_1K_CHARS",
-  // Gemini 2.5 Flash token rates (the planner/rerank/vision model). $/1M tokens.
+  // Gemini token rates, $/1M. The planner/rerank text model (gemini-3.5-flash)
+  // and the vision/scoring model (gemini-3.1-flash-lite) are priced separately —
+  // the ledger prices geminiText with the first pair, geminiVision with the LITE pair.
   "COST_GEMINI_IN_USD_PER_1M",
   "COST_GEMINI_OUT_USD_PER_1M",
+  "COST_GEMINI_LITE_IN_USD_PER_1M",
+  "COST_GEMINI_LITE_OUT_USD_PER_1M",
   // kie.ai AI media. nano-banana = per generated image; Veo = per video-second.
   "COST_KIE_IMAGE_USD",
   "COST_KIE_VEO_USD_PER_SEC",
@@ -308,7 +312,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
 
   // Scene split
   SCENE_SPLIT_PROVIDER: "google",
-  SCENE_SPLIT_MODEL: "gemini-2.5-flash",
+  SCENE_SPLIT_MODEL: "gemini-3.5-flash",
 
   // TTS — Conveyer Grok defaults to HeyGen (Miguel's VA voices live there).
   // Switch to 69labs/elevenlabs/openai via /settings if needed.
@@ -390,7 +394,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   FOOTAGE_SOURCES: "youtube,pexels,pixabay,openverse,wikimedia,archive,web",
   REAL_MATCH_THRESHOLD: "85",
   AI_MATCH_THRESHOLD: "75",
-  VISION_MATCH_MODEL: "",
+  VISION_MATCH_MODEL: "gemini-3.1-flash-lite",
   AI_REGEN_ATTEMPTS: "5",
   PIXABAY_API_KEY: "",
   OPENVERSE_TOKEN: "",
@@ -470,8 +474,12 @@ export const DEFAULTS: Record<SettingKey, string> = {
   // Cost Monitoring rates — documented public list prices (USD), operator-overridable.
   COST_USD_TO_EUR: "0.92",
   COST_ELEVENLABS_USD_PER_1K_CHARS: "0.22",
-  COST_GEMINI_IN_USD_PER_1M: "0.30",
-  COST_GEMINI_OUT_USD_PER_1M: "2.50",
+  // gemini-3.5-flash (planner/rerank text): $1.50 in / $9.00 out per 1M.
+  COST_GEMINI_IN_USD_PER_1M: "1.50",
+  COST_GEMINI_OUT_USD_PER_1M: "9.00",
+  // gemini-3.1-flash-lite (vision/scoring): $0.25 in / $1.50 out per 1M.
+  COST_GEMINI_LITE_IN_USD_PER_1M: "0.25",
+  COST_GEMINI_LITE_OUT_USD_PER_1M: "1.50",
   COST_KIE_IMAGE_USD: "0.02",
   COST_KIE_VEO_USD_PER_SEC: "0.40",
   // HeyGen default = $1.90/min — the Creator-tier list price (matches the tier
@@ -501,6 +509,7 @@ export function seedDefaults() {
   clearStaleAvatarBackground();
   bumpStaleRegenAttempts();
   migrateStaleSceneSplitModel();
+  migrateSceneSplitModelTo35();
   enableYoutubeDefaultOnce();
 }
 
@@ -569,6 +578,25 @@ function migrateStaleSceneSplitModel() {
     upsertStmt.run("SCENE_SPLIT_MODEL", "gemini-2.5-flash");
   }
   upsertStmt.run("_migration_scene_split_model_v1", "1");
+}
+
+/**
+ * One-time migration: gemini-2.5-flash (the previous default planner model) has an
+ * earliest shutdown of 2026-10-16 (Google names gemini-3.5-flash as its successor).
+ * Rewrite the exact old-default value "gemini-2.5-flash" → "gemini-3.5-flash" once,
+ * so already-deployed installs move off the retiring model too. Any value the user
+ * chose themselves (claude-*, gemini-2.5-pro, a hand-picked model) is NOT this exact
+ * string and is left untouched — and even if it were retired, the failover ladder
+ * self-heals to a live 3.x model.
+ */
+function migrateSceneSplitModelTo35() {
+  const flag = getStmt.get("_migration_scene_split_model_v2") as { value: string } | undefined;
+  if (flag?.value === "1") return;
+  const row = getStmt.get("SCENE_SPLIT_MODEL") as { value: string } | undefined;
+  if (row && row.value.trim() === "gemini-2.5-flash") {
+    upsertStmt.run("SCENE_SPLIT_MODEL", "gemini-3.5-flash");
+  }
+  upsertStmt.run("_migration_scene_split_model_v2", "1");
 }
 
 /**

@@ -12,22 +12,22 @@ describe("buildGeminiLadder", () => {
   it("puts the configured model first, then unique live fallbacks", () => {
     expect(buildGeminiLadder("gemini-2.5-pro")).toEqual([
       "gemini-2.5-pro",
-      "gemini-2.5-flash",
-      "gemini-2.5-flash-lite",
+      "gemini-3.5-flash",
+      "gemini-3.1-flash-lite",
     ]);
   });
 
   it("self-heals duplicates: configured model already in the supported list", () => {
-    // Goal 5 — no gemini-2.5-flash twice.
-    expect(buildGeminiLadder("gemini-2.5-flash")).toEqual([
-      "gemini-2.5-flash",
-      "gemini-2.5-flash-lite",
+    // Goal 5 — no gemini-3.5-flash twice.
+    expect(buildGeminiLadder("gemini-3.5-flash")).toEqual([
+      "gemini-3.5-flash",
+      "gemini-3.1-flash-lite",
     ]);
   });
 
   it("never contains a retired model — even if it is the configured one", () => {
     const ladder = buildGeminiLadder("gemini-2.0-flash");
-    expect(ladder).toEqual(["gemini-2.5-flash", "gemini-2.5-flash-lite"]);
+    expect(ladder).toEqual(["gemini-3.5-flash", "gemini-3.1-flash-lite"]);
     for (const m of ladder) expect(RETIRED_GEMINI_MODELS.has(m)).toBe(false);
   });
 
@@ -38,7 +38,7 @@ describe("buildGeminiLadder", () => {
   });
 
   it("no ladder ever references a gemini-2.0 model", () => {
-    for (const input of ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-2.5-pro", ""]) {
+    for (const input of ["gemini-3.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-2.5-pro", ""]) {
       expect(buildGeminiLadder(input).some((m) => m.startsWith("gemini-2.0"))).toBe(false);
     }
   });
@@ -93,9 +93,9 @@ describe("callGemini (the single retry/failover loop)", () => {
   it("returns json + serving model on first success, with exactly one fetch", async () => {
     const fetchMock = vi.fn(async () => fakeResponse({ ok: true, json: { ok: 1 } }));
     vi.stubGlobal("fetch", fetchMock);
-    const { json, model } = await callGemini({ apiKey: "k", model: "gemini-2.5-flash", body: "{}" });
+    const { json, model } = await callGemini({ apiKey: "k", model: "gemini-3.5-flash", body: "{}" });
     expect(json).toEqual({ ok: 1 });
-    expect(model).toBe("gemini-2.5-flash");
+    expect(model).toBe("gemini-3.5-flash");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -108,12 +108,12 @@ describe("callGemini (the single retry/failover loop)", () => {
     vi.stubGlobal("fetch", fetchMock);
     const failures: string[] = [];
     const { model } = await callGemini({
-      apiKey: "k", model: "gemini-2.5-flash", body: "{}", backoffMs: NO_BACKOFF,
+      apiKey: "k", model: "gemini-3.5-flash", body: "{}", backoffMs: NO_BACKOFF,
       onFailure: (f) => failures.push(`${f.kind}:${f.model}`),
     });
-    expect(seen).toEqual(["gemini-2.5-flash", "gemini-2.5-flash-lite"]);
-    expect(model).toBe("gemini-2.5-flash-lite");
-    expect(failures).toEqual(["transient:gemini-2.5-flash"]);
+    expect(seen).toEqual(["gemini-3.5-flash", "gemini-3.1-flash-lite"]);
+    expect(model).toBe("gemini-3.1-flash-lite");
+    expect(failures).toEqual(["transient:gemini-3.5-flash"]);
   });
 
   it("skips a model permanently on a 404 and never requests it again", async () => {
@@ -121,8 +121,8 @@ describe("callGemini (the single retry/failover loop)", () => {
     const fetchMock = vi.fn(async (url: string) => {
       const m = modelFromUrl(url);
       seen.push(m);
-      // gemini-2.5-flash 404s once; if the loop ever cycled back to it we'd see it twice.
-      return m === "gemini-2.5-flash"
+      // gemini-3.5-flash 404s once; if the loop ever cycled back to it we'd see it twice.
+      return m === "gemini-3.5-flash"
         ? fakeResponse({ ok: false, status: 404, text: "not found" })
         : fakeResponse({ ok: true, json: { ok: 1 } });
     });
@@ -130,12 +130,12 @@ describe("callGemini (the single retry/failover loop)", () => {
     const failures: { kind: string; model: string }[] = [];
     // maxAttempts 4 would cycle, but the dead model must be dropped from the cycle.
     const { model } = await callGemini({
-      apiKey: "k", model: "gemini-2.5-flash", body: "{}", maxAttempts: 4, backoffMs: NO_BACKOFF,
+      apiKey: "k", model: "gemini-3.5-flash", body: "{}", maxAttempts: 4, backoffMs: NO_BACKOFF,
       onFailure: (f) => failures.push({ kind: f.kind, model: f.model }),
     });
-    expect(model).toBe("gemini-2.5-flash-lite");
-    expect(seen.filter((m) => m === "gemini-2.5-flash")).toHaveLength(1); // never re-requested
-    expect(failures).toEqual([{ kind: "permanent", model: "gemini-2.5-flash" }]);
+    expect(model).toBe("gemini-3.1-flash-lite");
+    expect(seen.filter((m) => m === "gemini-3.5-flash")).toHaveLength(1); // never re-requested
+    expect(failures).toEqual([{ kind: "permanent", model: "gemini-3.5-flash" }]);
   });
 
   it("retries on a validate() throw (empty body) as a transient content blip", async () => {
@@ -143,7 +143,7 @@ describe("callGemini (the single retry/failover loop)", () => {
     const fetchMock = vi.fn(async () => fakeResponse({ ok: true, json: { n: ++n } }));
     vi.stubGlobal("fetch", fetchMock);
     const { json } = await callGemini({
-      apiKey: "k", model: "gemini-2.5-flash", body: "{}", maxAttempts: 3, backoffMs: NO_BACKOFF,
+      apiKey: "k", model: "gemini-3.5-flash", body: "{}", maxAttempts: 3, backoffMs: NO_BACKOFF,
       validate: (j) => { if ((j as { n: number }).n < 2) throw new Error("empty response"); },
     });
     expect((json as { n: number }).n).toBe(2); // first (empty) retried, second accepted
@@ -154,7 +154,7 @@ describe("callGemini (the single retry/failover loop)", () => {
     const fetchMock = vi.fn(async () => fakeResponse({ ok: false, status: 503, text: "overloaded" }));
     vi.stubGlobal("fetch", fetchMock);
     await expect(
-      callGemini({ apiKey: "k", model: "gemini-2.5-flash", body: "{}", backoffMs: NO_BACKOFF })
+      callGemini({ apiKey: "k", model: "gemini-3.5-flash", body: "{}", backoffMs: NO_BACKOFF })
     ).rejects.toThrow(/503/);
     expect(fetchMock).toHaveBeenCalledTimes(SUPPORTED_GEMINI_MODELS.length); // one per live model
   });
@@ -167,11 +167,11 @@ describe("callGemini (the single retry/failover loop)", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     await expect(
-      callGemini({ apiKey: "k", model: "gemini-2.5-flash", body: "{}", maxAttempts: 5, backoffMs: NO_BACKOFF })
+      callGemini({ apiKey: "k", model: "gemini-3.5-flash", body: "{}", maxAttempts: 5, backoffMs: NO_BACKOFF })
     ).rejects.toThrow(/503/);
     // 5 attempts cycling [flash, flash-lite]: flash, flash-lite, flash, flash-lite, flash
     expect(seen).toEqual([
-      "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash",
+      "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3.5-flash",
     ]);
   });
 });
