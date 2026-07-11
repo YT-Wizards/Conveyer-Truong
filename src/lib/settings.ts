@@ -1,4 +1,5 @@
 import db from "./db";
+import { isRetiredGeminiModel, replacementForGeminiModel } from "./services/gemini-models";
 
 /**
  * Keys the user can edit through the UI or via .env.
@@ -510,6 +511,7 @@ export function seedDefaults() {
   bumpStaleRegenAttempts();
   migrateStaleSceneSplitModel();
   migrateSceneSplitModelTo35();
+  migrateRetiredGeminiModels();
   enableYoutubeDefaultOnce();
 }
 
@@ -597,6 +599,28 @@ function migrateSceneSplitModelTo35() {
     upsertStmt.run("SCENE_SPLIT_MODEL", "gemini-3.5-flash");
   }
   upsertStmt.run("_migration_scene_split_model_v2", "1");
+}
+
+/**
+ * One-time migration: the whole gemini-2.5-* family is now proactively retired
+ * (shutdown 2026-10-16). Rewrite BOTH model settings (planner + vision) to their
+ * live Gemini-3 replacement if they still name any retired id, so no install runs
+ * an EOL model — broader than the v2 migration above, which only caught the exact
+ * old default "gemini-2.5-flash". The mapping (replacementForGeminiModel) keeps the
+ * model class (flash→3.5-flash, flash-lite→3.1-flash-lite, pro→3.1-pro-preview); a
+ * current/user-chosen model is left untouched. Idempotent via the flag.
+ */
+function migrateRetiredGeminiModels() {
+  const flag = getStmt.get("_migration_retire_gemini_25_v3") as { value: string } | undefined;
+  if (flag?.value === "1") return;
+  for (const key of ["SCENE_SPLIT_MODEL", "VISION_MATCH_MODEL"] as const) {
+    const row = getStmt.get(key) as { value: string } | undefined;
+    const cur = row?.value?.trim();
+    if (cur && isRetiredGeminiModel(cur)) {
+      upsertStmt.run(key, replacementForGeminiModel(cur));
+    }
+  }
+  upsertStmt.run("_migration_retire_gemini_25_v3", "1");
 }
 
 /**

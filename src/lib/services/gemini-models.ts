@@ -5,16 +5,18 @@
  * WHY THIS FILE EXISTS
  * Google retires models on a schedule. gemini-2.0-flash and gemini-2.0-flash-lite
  * were retired 2026-06-01 and now return a permanent 404 ("model not found for API
- * version v1beta"). gemini-2.5-flash / -flash-lite / -pro are next: earliest
- * shutdown 2026-10-16 (Google's named replacements: gemini-3.5-flash and
- * gemini-3.1-flash-lite). To survive each retirement the model roster lives in
- * exactly ONE place: edit `SUPPORTED_GEMINI_MODELS` (and, if you like,
- * `RETIRED_GEMINI_MODELS`) here and every retry path updates at once.
+ * version v1beta"). gemini-2.5-flash / -flash-lite / -pro shut down 2026-10-16
+ * (Google's named replacements: gemini-3.5-flash and gemini-3.1-flash-lite). To
+ * survive each retirement the model roster lives in exactly ONE place: edit
+ * `SUPPORTED_GEMINI_MODELS` + `GEMINI_MODEL_REPLACEMENT` here and every retry path
+ * updates at once.
  *
- * NOTE the 2.5 models are NOT in RETIRED yet — they still work until 2026-10-16,
- * and because the live fallbacks below are already the 3.x models, any lingering
- * 2.5 config auto-fails-over to 3.x the moment it 404s. Add them to RETIRED near
- * the shutdown date if you want to stop using them early.
+ * We PROACTIVELY retire the 2.5 models (they're in `GEMINI_MODEL_REPLACEMENT`
+ * below, so also in `RETIRED_GEMINI_MODELS`): they're dropped from every ladder and
+ * transparently substituted with their Gemini-3 successor, so an operator can't
+ * accidentally keep running an EOL model in the days before Google's shutdown. A
+ * one-time settings migration rewrites any saved 2.5 model to its replacement, and
+ * the Settings save handler refuses to persist a retired id.
  */
 
 /**
@@ -30,27 +32,81 @@ export const SUPPORTED_GEMINI_MODELS = [
 ] as const;
 
 /**
- * Models Google has retired. They are filtered out of every ladder so no code
- * path can ever request them again — even if a stale DB setting still names one
- * (the ladder self-heals to the supported models instead).
+ * Retired Gemini models → their best LIVE Gemini-3 replacement. A retired model is
+ * filtered out of every ladder (so no code path can ever request it again) AND,
+ * when it's the caller's configured model, transparently SUBSTITUTED with the
+ * mapped replacement — so a stale `gemini-2.5-flash-lite` config keeps using a
+ * flash-lite-class model, not whatever happens to be first in the supported list.
+ *
+ *   - gemini-2.0-*   retired 2026-06-01 (hard 404).
+ *   - gemini-2.5-*   shut down 2026-10-16; proactively retired here so an EOL id
+ *                    can't be run in the run-up to the shutdown date.
+ *
+ * Replacement is Google's named successor per class (flash→3.5-flash,
+ * flash-lite→3.1-flash-lite, pro→3.1-pro-preview). pro-preview is not in the
+ * supported ladder, so a 2.5-pro config tries pro-preview first then falls through
+ * to the live supported flash models — never a dead end.
  */
-export const RETIRED_GEMINI_MODELS: ReadonlySet<string> = new Set([
-  "gemini-2.0-flash",
-  "gemini-2.0-flash-001",
-  "gemini-2.0-flash-lite",
-  "gemini-2.0-flash-lite-001",
-]);
+export const GEMINI_MODEL_REPLACEMENT: Readonly<Record<string, string>> = {
+  "gemini-2.0-flash": "gemini-3.5-flash",
+  "gemini-2.0-flash-001": "gemini-3.5-flash",
+  "gemini-2.0-flash-lite": "gemini-3.1-flash-lite",
+  "gemini-2.0-flash-lite-001": "gemini-3.1-flash-lite",
+  "gemini-2.5-flash": "gemini-3.5-flash",
+  "gemini-2.5-flash-lite": "gemini-3.1-flash-lite",
+  "gemini-2.5-pro": "gemini-3.1-pro-preview",
+};
+
+/**
+ * Models Google has retired / we proactively retire. Derived from the replacement
+ * map so the two never drift. Filtered out of every ladder — even if a stale DB
+ * setting still names one.
+ */
+export const RETIRED_GEMINI_MODELS: ReadonlySet<string> = new Set(Object.keys(GEMINI_MODEL_REPLACEMENT));
+
+/** True if `model` is a retired/deprecated Gemini id we must not run or persist. */
+export function isRetiredGeminiModel(model: string | null | undefined): boolean {
+  return RETIRED_GEMINI_MODELS.has((model ?? "").trim());
+}
+
+/**
+ * The live Gemini-3 model that should stand in for `model`. If `model` is retired,
+ * its mapped replacement (or, defensively, the first supported model if a retired
+ * id ever lacks a mapping); otherwise the model unchanged. Used by the settings
+ * migration + save handler to rewrite an EOL id, and by the ladder to substitute
+ * at call time.
+ */
+export function replacementForGeminiModel(model: string): string {
+  const name = (model ?? "").trim();
+  if (!RETIRED_GEMINI_MODELS.has(name)) return name;
+  return GEMINI_MODEL_REPLACEMENT[name] ?? SUPPORTED_GEMINI_MODELS[0];
+}
+
+/** Warn at most once per process per retired model so a stale config surfaces in logs without spamming. */
+const warnedRetiredModels = new Set<string>();
+function warnRetiredGeminiModel(model: string): void {
+  if (warnedRetiredModels.has(model)) return;
+  warnedRetiredModels.add(model);
+  console.warn(
+    `[gemini] model "${model}" is retired/deprecated — falling back to "${replacementForGeminiModel(model)}". ` +
+      `Update SCENE_SPLIT_MODEL / VISION_MATCH_MODEL in Settings to a current model.`
+  );
+}
 
 /**
  * Build a de-duplicated failover ladder of LIVE models: the caller's preferred
  * model first (honoring an explicitly configured model), then the supported
- * fallbacks. Retired models and duplicates are dropped, so the ladder is always
- * unique + live, and each model is attempted at most once. Never empty — if the
- * preferred model is retired/blank it falls back to the supported list.
+ * fallbacks. A retired preferred model is transparently substituted with its
+ * Gemini-3 replacement (and warned once); retired models and duplicates are
+ * otherwise dropped, so the ladder is always unique + live and each model is
+ * attempted at most once. Never empty — if the preferred model is blank it falls
+ * back to the supported list.
  */
 export function buildGeminiLadder(preferred?: string | null): string[] {
+  const first = (preferred ?? "").trim();
+  const head = first && RETIRED_GEMINI_MODELS.has(first) ? (warnRetiredGeminiModel(first), replacementForGeminiModel(first)) : first;
   const ladder: string[] = [];
-  for (const m of [preferred ?? "", ...SUPPORTED_GEMINI_MODELS]) {
+  for (const m of [head, ...SUPPORTED_GEMINI_MODELS]) {
     const name = m.trim();
     if (name && !RETIRED_GEMINI_MODELS.has(name) && !ladder.includes(name)) {
       ladder.push(name);

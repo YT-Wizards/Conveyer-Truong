@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { ensureInit } from "@/lib/init";
 import { SETTING_KEYS, getMaskedSettings, getAllSettings, getSetting, setSetting, type SettingKey } from "@/lib/settings";
 import { applyRunsRoot } from "@/lib/run-paths";
+import { isRetiredGeminiModel, replacementForGeminiModel } from "@/lib/services/gemini-models";
 
 export async function GET(req: Request) {
   ensureInit();
@@ -66,6 +67,15 @@ export async function POST(req: Request) {
       // Only write when we resolved at least one real key; otherwise leave the DB
       // untouched (preserves the original "don't overwrite with a broken mask" guard).
       if (merged.length > 0) setSetting(k as SettingKey, merged.join("\n"));
+      continue;
+    }
+
+    // Never let a retired/deprecated Gemini id be saved for the planner or vision
+    // model — transparently coerce it to the live Gemini-3 replacement. This blocks
+    // an operator from re-selecting an EOL model, and complements the runtime ladder
+    // (which already fails over) + the one-time DB migration.
+    if ((k === "SCENE_SPLIT_MODEL" || k === "VISION_MATCH_MODEL") && isRetiredGeminiModel(next)) {
+      setSetting(k as SettingKey, replacementForGeminiModel(next));
       continue;
     }
 

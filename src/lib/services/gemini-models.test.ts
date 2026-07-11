@@ -2,6 +2,8 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   SUPPORTED_GEMINI_MODELS,
   RETIRED_GEMINI_MODELS,
+  isRetiredGeminiModel,
+  replacementForGeminiModel,
   buildGeminiLadder,
   classifyGeminiError,
   callGemini,
@@ -9,9 +11,9 @@ import {
 
 /** Pure, dependency-free — no settings, no DB, no keys. */
 describe("buildGeminiLadder", () => {
-  it("puts the configured model first, then unique live fallbacks", () => {
-    expect(buildGeminiLadder("gemini-2.5-pro")).toEqual([
-      "gemini-2.5-pro",
+  it("puts a LIVE configured model first, then unique live fallbacks", () => {
+    expect(buildGeminiLadder("gemini-3.1-pro-preview")).toEqual([
+      "gemini-3.1-pro-preview",
       "gemini-3.5-flash",
       "gemini-3.1-flash-lite",
     ]);
@@ -31,16 +33,56 @@ describe("buildGeminiLadder", () => {
     for (const m of ladder) expect(RETIRED_GEMINI_MODELS.has(m)).toBe(false);
   });
 
+  it("substitutes the Gemini-3 replacement (by class) for a retired 2.5 model, first in the ladder", () => {
+    // flash-lite class stays flash-lite, not whatever's first in the supported list.
+    expect(buildGeminiLadder("gemini-2.5-flash-lite")).toEqual([
+      "gemini-3.1-flash-lite",
+      "gemini-3.5-flash",
+    ]);
+    // flash class → 3.5-flash (dedups with the supported head).
+    expect(buildGeminiLadder("gemini-2.5-flash")).toEqual([
+      "gemini-3.5-flash",
+      "gemini-3.1-flash-lite",
+    ]);
+    // pro class → 3.1-pro-preview first (not in the supported list), then live flash fallbacks.
+    expect(buildGeminiLadder("gemini-2.5-pro")).toEqual([
+      "gemini-3.1-pro-preview",
+      "gemini-3.5-flash",
+      "gemini-3.1-flash-lite",
+    ]);
+  });
+
   it("falls back to the supported list for blank / whitespace input", () => {
     expect(buildGeminiLadder("")).toEqual([...SUPPORTED_GEMINI_MODELS]);
     expect(buildGeminiLadder("   ")).toEqual([...SUPPORTED_GEMINI_MODELS]);
     expect(buildGeminiLadder(null)).toEqual([...SUPPORTED_GEMINI_MODELS]);
   });
 
-  it("no ladder ever references a gemini-2.0 model", () => {
-    for (const input of ["gemini-3.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-2.5-pro", ""]) {
-      expect(buildGeminiLadder(input).some((m) => m.startsWith("gemini-2.0"))).toBe(false);
+  it("no ladder ever references a gemini-2.0 or gemini-2.5 model", () => {
+    for (const input of ["gemini-3.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", ""]) {
+      const ladder = buildGeminiLadder(input);
+      expect(ladder.some((m) => m.startsWith("gemini-2.0") || m.startsWith("gemini-2.5"))).toBe(false);
     }
+  });
+});
+
+describe("retired-model helpers", () => {
+  it("isRetiredGeminiModel flags the 2.0 + 2.5 families, not live 3.x models", () => {
+    for (const m of ["gemini-2.0-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"]) {
+      expect(isRetiredGeminiModel(m)).toBe(true);
+    }
+    expect(isRetiredGeminiModel("  gemini-2.5-flash  ")).toBe(true); // trims
+    for (const m of ["gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3.1-pro-preview", "", null, undefined]) {
+      expect(isRetiredGeminiModel(m)).toBe(false);
+    }
+  });
+
+  it("replacementForGeminiModel maps each retired id by class and passes live models through", () => {
+    expect(replacementForGeminiModel("gemini-2.5-flash")).toBe("gemini-3.5-flash");
+    expect(replacementForGeminiModel("gemini-2.5-flash-lite")).toBe("gemini-3.1-flash-lite");
+    expect(replacementForGeminiModel("gemini-2.5-pro")).toBe("gemini-3.1-pro-preview");
+    expect(replacementForGeminiModel("gemini-2.0-flash-lite")).toBe("gemini-3.1-flash-lite");
+    expect(replacementForGeminiModel("gemini-3.5-flash")).toBe("gemini-3.5-flash"); // live → unchanged
   });
 });
 
