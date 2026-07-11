@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import db from "./db";
 import { log } from "./logger";
 import { getSetting } from "./settings";
-import { resolveFfmpeg } from "./ffmpeg-bin";
+import { resolveFfmpeg, resolveFfprobe } from "./ffmpeg-bin";
 import { getRunDir } from "./run-paths";
 import { pLimit } from "./plimit";
 import { checkCancelled, clearCancelled, CancelledError } from "./cancellation";
@@ -36,6 +36,7 @@ const getAvatarSnapStmt = db.prepare(
   "SELECT avatar_db_id, avatar_engine, avatar_heygen_id, avatar_image_key, avatar_use_iv, avatar_motion_prompt FROM runs WHERE id = ?"
 );
 const getVoiceSnapStmt = db.prepare("SELECT preset_voice_id FROM runs WHERE id = ?");
+const getTitleStmt = db.prepare("SELECT title FROM runs WHERE id = ?");
 
 interface StudioConfig {
   visualMode: "ai" | "real" | "mix";
@@ -340,6 +341,244 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
     } else {
       const msg = e instanceof Error ? e.message : String(e);
       log(runId, "error", `Pipeline crashed: ${msg}`, { stage: "pipeline" });
+      updateRun.run("error", null, runId);
+    }
+  }
+}
+
+/** The run's pipeline mode from its config snapshot ("studio" = avatar documentary). */
+export function getRunMode(runId: string): string | null {
+  const row = getConfigStmt.get(runId) as { config_json: string | null } | undefined;
+  try {
+    return row?.config_json ? (JSON.parse(row.config_json).mode ?? null) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A studio run can be resumed once its voiceover + beat plan are on disk. These
+ * are the expensive front matter that must NOT be regenerated — regenerating the
+ * voiceover/plan would shift beat indices + timings and orphan every clip that was
+ * already rendered (clips are keyed by beat index).
+ */
+export function canResumeStudioRun(runId: string): boolean {
+  const runDir = getRunDir(runId);
+  return (
+    fs.existsSync(path.join(runDir, "audio", "voiceover.mp3")) &&
+    fs.existsSync(path.join(runDir, "beats.json"))
+  );
+}
+
+/**
+ * True if a beat clip on disk is complete and decodable. Guards against a file
+ * that was half-written when the process died mid-encode (a size check alone would
+ * accept a truncated mp4 that then breaks the concat).
+ */
+function isReusableClip(clipPath: string): boolean {
+  try {
+    if (!fs.existsSync(clipPath) || fs.statSync(clipPath).size < 1024) return false;
+    const r = spawnSync(
+      resolveFfprobe(),
+      ["-v", "error", "-select_streams", "v:0", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", clipPath],
+      { stdio: "pipe" }
+    );
+    if (r.status !== 0) return false;
+    const dur = parseFloat(String(r.stdout).trim());
+    return Number.isFinite(dur) && dur > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * RESUME a studio run interrupted before final.mp4 (crash, server restart, cancel).
+ *
+ * Reuses the on-disk voiceover.mp3 + beats.json AS-IS and every beat clip already
+ * rendered (broll/beat_XXXX.mp4, avatar/beat_XXXX.mp4). Only beats whose clip is
+ * missing or corrupt are regenerated — so already-paid HeyGen/AI clips are never
+ * re-billed — then the final video is reassembled.
+ *
+ * Intentionally self-contained (it does NOT share runStudioPipeline's per-beat body)
+ * so the battle-tested first-run generation path stays untouched. The small overlap
+ * (per-beat acquire, neighbour carry-over) mirrors that path deliberately.
+ */
+export async function resumeStudioPipeline(runId: string): Promise<void> {
+  const runDir = getRunDir(runId);
+  const audioDir = path.join(runDir, "audio");
+  const brollDir = path.join(runDir, "broll");
+  const avatarDir = path.join(runDir, "avatar");
+  for (const d of [runDir, audioDir, brollDir, avatarDir]) fs.mkdirSync(d, { recursive: true });
+
+  const voiceoverPath = path.join(audioDir, "voiceover.mp3");
+  const beatsPath = path.join(runDir, "beats.json");
+  if (!fs.existsSync(voiceoverPath) || !fs.existsSync(beatsPath)) {
+    const missing = [
+      !fs.existsSync(voiceoverPath) && "audio/voiceover.mp3",
+      !fs.existsSync(beatsPath) && "beats.json",
+    ]
+      .filter(Boolean)
+      .join(", ");
+    throw new Error(
+      `Cannot resume this studio run — missing ${missing}. It failed before those were produced; start a fresh run instead.`
+    );
+  }
+
+  try {
+    clearCancelled(runId);
+    updateRun.run("running", null, runId);
+    const tStart = Date.now();
+    const cfg = readConfig(runId);
+    const avatar = readAvatar(runId);
+    const beats = JSON.parse(fs.readFileSync(beatsPath, "utf-8")) as Beat[];
+    if (!Array.isArray(beats) || beats.length === 0) {
+      throw new Error("beats.json is empty or invalid — start a fresh run instead.");
+    }
+    const titleRow = getTitleStmt.get(runId) as { title: string | null } | undefined;
+    const videoContext = (titleRow?.title || "").replace(/\s+/g, " ").trim().slice(0, 400);
+    log(
+      runId,
+      "info",
+      `Resuming studio run (v${APP_VERSION}) — reusing voiceover + ${beats.length} planned beats; regenerating only missing/corrupt clips`,
+      { stage: "pipeline" }
+    );
+
+    const voiceoverWav = decodeToWav(voiceoverPath, path.join(runDir, "voiceover.wav"));
+    const visualConc = Math.max(1, Number(getSetting("VISUAL_CONCURRENCY") || "3"));
+    const avatarConc = Math.max(1, Number(getSetting("AVATAR_CONCURRENCY") || "2"));
+    const limitVisual = pLimit(visualConc);
+    const limitAvatar = pLimit(avatarConc);
+    const usedIds = new Set<string>();
+    const topicPool = createTopicPool();
+    let reusedClips = 0;
+    let regenVisual = 0;
+    let regenAvatar = 0;
+
+    const settled = await Promise.allSettled(
+      beats.map(async (beat): Promise<RenderBeat> => {
+        const pad = String(beat.index).padStart(4, "0");
+        let visualPath: string | null = null;
+        let avatarClipPath: string | null = null;
+
+        // B-roll for broll/split beats — reuse the on-disk clip if it's intact.
+        if (beat.layout !== "avatar") {
+          const out = path.join(brollDir, `beat_${pad}.mp4`);
+          if (isReusableClip(out)) {
+            visualPath = out;
+            reusedClips++;
+          } else {
+            try {
+              const res = await limitVisual(() =>
+                acquireVisual(runId, beat, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext, topicPool })
+              );
+              visualPath = res.path;
+              regenVisual++;
+            } catch (e) {
+              if (e instanceof CancelledError) throw e;
+              log(runId, "warn", `Beat ${beat.index} visual failed (${(e as Error).message.slice(0, 120)}) — will reuse a neighbour`, {
+                stage: "visual",
+              });
+              visualPath = null;
+            }
+          }
+        }
+
+        // Avatar clip for avatar/split beats — reuse the on-disk clip if it's intact.
+        if (avatar && (beat.layout === "avatar" || beat.layout === "split")) {
+          const clip = path.join(avatarDir, `beat_${pad}.mp4`);
+          if (isReusableClip(clip)) {
+            avatarClipPath = clip;
+            reusedClips++;
+          } else {
+            try {
+              const beatAudio = path.join(avatarDir, `beat_${pad}.mp3`);
+              sliceAudio(voiceoverWav, beat.startMs, beat.endMs, beatAudio);
+              await limitAvatar(() =>
+                generateAvatarClip(runId, avatar, beatAudio, clip, { title: `beat ${beat.index}`, resolution: cfg.format })
+              );
+              recordHeygen(runId, Math.max(0, (beat.endMs - beat.startMs) / 1000));
+              avatarClipPath = clip;
+              regenAvatar++;
+            } catch (e) {
+              if (e instanceof CancelledError) throw e;
+              const err = e as Error & { cause?: { code?: string; message?: string } };
+              const cause = err.cause?.code || err.cause?.message;
+              const detail = (cause ? `${err.message} [cause: ${cause}]` : err.message).slice(0, 180);
+              log(runId, "warn", `Beat ${beat.index} avatar failed (${detail}) — using b-roll for it`, { stage: "avatar_video" });
+              if (!visualPath) {
+                const out = path.join(brollDir, `beat_${pad}.mp4`);
+                if (isReusableClip(out)) {
+                  visualPath = out;
+                  reusedClips++;
+                } else {
+                  try {
+                    const res = await limitVisual(() =>
+                      acquireVisual(runId, { ...beat, source: beat.source }, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext, topicPool })
+                    );
+                    visualPath = res.path;
+                    regenVisual++;
+                  } catch (e2) {
+                    if (e2 instanceof CancelledError) throw e2;
+                    visualPath = null;
+                  }
+                }
+              }
+              beat.layout = "broll";
+            }
+          }
+        }
+
+        return { ...beat, visualPath, avatarClipPath };
+      })
+    );
+    checkCancelled(runId);
+    const renderBeats: RenderBeat[] = settled.map((s) => {
+      if (s.status === "fulfilled") return s.value;
+      throw s.reason;
+    });
+
+    // No black screens — same neighbour carry-over as the first-run pipeline.
+    const goodIdx = renderBeats.map((b, i) => (b.visualPath ? i : -1)).filter((i) => i >= 0);
+    let reusedNeighbour = 0;
+    for (let i = 0; i < renderBeats.length; i++) {
+      const b = renderBeats[i];
+      if (b.layout === "avatar" || b.visualPath) continue;
+      let best: string | null = null;
+      let bestDist = Infinity;
+      for (const gi of goodIdx) {
+        const d = Math.abs(gi - i);
+        if (d < bestDist) {
+          bestDist = d;
+          best = renderBeats[gi].visualPath;
+        }
+      }
+      b.visualPath = best ?? placeholder(brollDir, b, cfg.format);
+      if (best) reusedNeighbour++;
+    }
+
+    log(
+      runId,
+      "info",
+      `Resume plan: reused ${reusedClips} clip(s) from disk · regenerated ${regenVisual} b-roll + ${regenAvatar} avatar · ${reusedNeighbour} neighbour fill(s)`,
+      { stage: "pipeline" }
+    );
+
+    const finalPath = await assembleStudioVideo(runId, voiceoverPath, renderBeats, runDir, cfg.format, cfg.sceneTransitions);
+    const durationSec = Math.max(...beats.map((b) => b.endMs)) / 1000;
+    try {
+      setDuration.run(durationSec, runId);
+    } catch {}
+    updateRun.run("done", finalPath, runId);
+    log(runId, "success", `Resume complete — reassembled in ${((Date.now() - tStart) / 1000).toFixed(1)}s`, {
+      stage: "pipeline",
+      data: { finalPath },
+    });
+  } catch (e) {
+    if (e instanceof CancelledError) {
+      log(runId, "warn", "Resume cancelled by user", { stage: "pipeline" });
+    } else {
+      const msg = e instanceof Error ? e.message : String(e);
+      log(runId, "error", `Resume crashed: ${msg}`, { stage: "pipeline" });
       updateRun.run("error", null, runId);
     }
   }

@@ -8,6 +8,7 @@
     "build": "next build",
     "start": "next start",
     "test": "vitest run",
+    "resume:studio": "tsx scripts/resume-studio.ts",
     "postinstall": "node scripts/fix-native-binaries.mjs",
     "fix-bins": "node scripts/fix-native-binaries.mjs"
   },
