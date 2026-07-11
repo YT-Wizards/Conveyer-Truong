@@ -60,6 +60,24 @@ export default function ParametresPage() {
 
         <ProviderVoiceFields provider={voiceProvider} val={val} set={set} />
 
+        {/* Global voiceover speed — compact; a channel can override it per-channel (Chaînes). */}
+        <div style={{ maxWidth: 280 }}>
+          <label className="label">{tr("Vitesse de la voix", "Voiceover speed")}</label>
+          <input
+            className="input"
+            type="number"
+            step="0.01"
+            min="0.7"
+            max="1.2"
+            value={val("TTS_SPEED")}
+            onChange={(e) => set("TTS_SPEED", e.target.value)}
+            placeholder="0.93"
+          />
+          <p className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+            {tr("0.7 lent – 1.2 rapide. Une chaîne peut la surcharger.", "0.7 slow – 1.2 fast. A channel can override this.")}
+          </p>
+        </div>
+
         {/* Avatar (HeyGen) — face engine; the API key is always needed for the avatar. The
             HeyGen voice_id lives in the voice-provider section above, shown only when the
             voice provider IS HeyGen (otherwise it's dormant, so we don't show it here). */}

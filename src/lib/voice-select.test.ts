@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { studioRunVoiceId, legacyRunVoiceId } from "./voice-select";
+import { studioRunVoiceId, studioRunSpeed, legacyRunVoiceId } from "./voice-select";
 
 /**
  * Regression guard for the two-pipeline voice choice. `runs.preset_voice_id` is
@@ -21,6 +21,20 @@ describe("studioRunVoiceId — ElevenLabs studio pipeline", () => {
     expect(studioRunVoiceId({ voice_id: null })).toBeNull();
     expect(studioRunVoiceId({ voice_id: "" })).toBeNull();
     expect(studioRunVoiceId({ voice_id: "   " })).toBeNull();
+  });
+});
+
+describe("studioRunSpeed — per-channel voiceover-speed override", () => {
+  it("uses a finite channel speed when present (wins over global TTS_SPEED)", () => {
+    expect(studioRunSpeed({ voice_speed: 1.1 })).toBe(1.1);
+    expect(studioRunSpeed({ voice_speed: 0.85 })).toBe(0.85);
+  });
+
+  it("is null with no channel speed → pipeline falls back to the global TTS_SPEED", () => {
+    expect(studioRunSpeed(null)).toBeNull();
+    expect(studioRunSpeed(undefined)).toBeNull();
+    expect(studioRunSpeed({ voice_speed: null })).toBeNull();
+    expect(studioRunSpeed({ voice_speed: NaN })).toBeNull();
   });
 });
 

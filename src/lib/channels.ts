@@ -18,6 +18,8 @@ export interface Channel {
   visual_prompt: string | null;
   /** Per-channel ElevenLabs narration voice_id. NULL = global ELEVENLABS_VOICE_ID. */
   voice_id: string | null;
+  /** Per-channel voiceover speed override. NULL = global TTS_SPEED. */
+  voice_speed: number | null;
   interval_sec: number;
   format: string;
   avatar_id: number | null;
@@ -25,13 +27,13 @@ export interface Channel {
   updated_at: string;
 }
 
-const COLS = "id, name, visual_mode, ai_style, visual_prompt, voice_id, interval_sec, format, avatar_id, created_at, updated_at";
+const COLS = "id, name, visual_mode, ai_style, visual_prompt, voice_id, voice_speed, interval_sec, format, avatar_id, created_at, updated_at";
 const listStmt = db.prepare(`SELECT ${COLS} FROM channels ORDER BY name COLLATE NOCASE ASC`);
 const getStmt = db.prepare(`SELECT ${COLS} FROM channels WHERE id = ?`);
 const getByNameStmt = db.prepare(`SELECT ${COLS} FROM channels WHERE name = ?`);
 const insertStmt = db.prepare(
-  `INSERT INTO channels (name, visual_mode, ai_style, visual_prompt, voice_id, interval_sec, format, avatar_id)
-   VALUES (@name, @visual_mode, @ai_style, @visual_prompt, @voice_id, @interval_sec, @format, @avatar_id)`
+  `INSERT INTO channels (name, visual_mode, ai_style, visual_prompt, voice_id, voice_speed, interval_sec, format, avatar_id)
+   VALUES (@name, @visual_mode, @ai_style, @visual_prompt, @voice_id, @voice_speed, @interval_sec, @format, @avatar_id)`
 );
 const deleteStmt = db.prepare("DELETE FROM channels WHERE id = ?");
 
@@ -51,6 +53,7 @@ export interface ChannelInput {
   ai_style?: string | null;
   visual_prompt?: string | null;
   voice_id?: string | null;
+  voice_speed?: number | null;
   interval_sec?: number;
   format?: string;
   avatar_id?: number | null;
@@ -58,6 +61,11 @@ export interface ChannelInput {
 
 function normMode(m: string | undefined): VisualMode {
   return m === "ai" || m === "real" ? m : "mix";
+}
+
+/** Per-channel speed: a finite number is stored as-is (providers clamp to their own range); anything else → NULL (use global TTS_SPEED). */
+function normSpeed(s: number | null | undefined): number | null {
+  return typeof s === "number" && Number.isFinite(s) ? s : null;
 }
 
 export function createChannel(input: ChannelInput): number {
@@ -70,6 +78,7 @@ export function createChannel(input: ChannelInput): number {
     ai_style: input.ai_style?.trim() || null,
     visual_prompt: input.visual_prompt?.trim() || null,
     voice_id: input.voice_id?.trim() || null,
+    voice_speed: normSpeed(input.voice_speed),
     interval_sec: Number.isFinite(input.interval_sec) ? Number(input.interval_sec) : 4.5,
     format: (input.format || "1920x1080").trim(),
     avatar_id: input.avatar_id ?? null,
@@ -82,7 +91,7 @@ export function updateChannel(id: number, input: ChannelInput): void {
   if (!name) throw new Error("Channel name cannot be empty");
   db.prepare(
     `UPDATE channels SET name=@name, visual_mode=@visual_mode, ai_style=@ai_style, visual_prompt=@visual_prompt,
-       voice_id=@voice_id, interval_sec=@interval_sec, format=@format, avatar_id=@avatar_id, updated_at=datetime('now')
+       voice_id=@voice_id, voice_speed=@voice_speed, interval_sec=@interval_sec, format=@format, avatar_id=@avatar_id, updated_at=datetime('now')
      WHERE id=@id`
   ).run({
     id,
@@ -91,6 +100,7 @@ export function updateChannel(id: number, input: ChannelInput): void {
     ai_style: input.ai_style?.trim() || null,
     visual_prompt: input.visual_prompt?.trim() || null,
     voice_id: input.voice_id?.trim() || null,
+    voice_speed: normSpeed(input.voice_speed),
     interval_sec: Number.isFinite(input.interval_sec) ? Number(input.interval_sec) : 4.5,
     format: (input.format || "1920x1080").trim(),
     avatar_id: input.avatar_id ?? null,

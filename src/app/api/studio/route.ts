@@ -8,7 +8,7 @@ import { getPromptPreset } from "@/lib/prompts";
 import { getAvatar } from "@/lib/avatars";
 import { getChannel } from "@/lib/channels";
 import { getSetting } from "@/lib/settings";
-import { studioRunVoiceId } from "@/lib/voice-select";
+import { studioRunVoiceId, studioRunSpeed } from "@/lib/voice-select";
 
 export const runtime = "nodejs";
 
@@ -23,6 +23,8 @@ const setPresetSnapshot = db.prepare(
   "UPDATE runs SET preset_id = ?, preset_name = ?, preset_content = ?, preset_animation_motion = ?, preset_image_prompt = ? WHERE id = ?"
 );
 const setVoiceSnapshot = db.prepare("UPDATE runs SET preset_voice_id = ? WHERE id = ?");
+// Per-channel voiceover-speed override snapshot (NULL → global TTS_SPEED), mirroring setVoiceSnapshot.
+const setSpeedSnapshot = db.prepare("UPDATE runs SET voice_speed = ? WHERE id = ?");
 const setAvatarSnapshot = db.prepare(
   "UPDATE runs SET avatar_db_id = ?, avatar_engine = ?, avatar_heygen_id = ?, avatar_image_key = ?, avatar_use_iv = ?, avatar_motion_prompt = ? WHERE id = ?"
 );
@@ -138,6 +140,13 @@ export async function POST(req: Request) {
   const studioVoice = studioRunVoiceId(channel);
   if (studioVoice) {
     setVoiceSnapshot.run(studioVoice, id);
+  }
+
+  // Per-channel voiceover speed — snapshot at create so the run is stable if the
+  // channel is edited later (mirrors the voice snapshot). null → global TTS_SPEED.
+  const studioSpeed = studioRunSpeed(channel);
+  if (studioSpeed != null) {
+    setSpeedSnapshot.run(studioSpeed, id);
   }
 
   runStudioPipeline(id, script).catch((e) => {

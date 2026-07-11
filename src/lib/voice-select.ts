@@ -19,6 +19,16 @@ export function studioRunVoiceId(channel?: { voice_id?: string | null } | null):
   return channel?.voice_id?.trim() || null;
 }
 
+/**
+ * Voiceover-speed override stored on a run for the studio pipeline. Same
+ * global-vs-channel model as {@link studioRunVoiceId}: a finite per-channel
+ * `voice_speed` wins; NULL → the pipeline uses the global TTS_SPEED setting.
+ */
+export function studioRunSpeed(channel?: { voice_speed?: number | null } | null): number | null {
+  const s = channel?.voice_speed;
+  return typeof s === "number" && Number.isFinite(s) ? s : null;
+}
+
 /** Voice stored on a run for the legacy TTS_PROVIDER pipeline (HeyGen by default). */
 export function legacyRunVoiceId(preset?: { heygen_voice_id?: string | null } | null): string | null {
   return preset?.heygen_voice_id?.trim() || null;

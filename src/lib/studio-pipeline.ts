@@ -35,7 +35,7 @@ const getConfigStmt = db.prepare("SELECT config_json FROM runs WHERE id = ?");
 const getAvatarSnapStmt = db.prepare(
   "SELECT avatar_db_id, avatar_engine, avatar_heygen_id, avatar_image_key, avatar_use_iv, avatar_motion_prompt FROM runs WHERE id = ?"
 );
-const getVoiceSnapStmt = db.prepare("SELECT preset_voice_id FROM runs WHERE id = ?");
+const getVoiceSnapStmt = db.prepare("SELECT preset_voice_id, voice_speed FROM runs WHERE id = ?");
 const getTitleStmt = db.prepare("SELECT title FROM runs WHERE id = ?");
 
 interface StudioConfig {
@@ -118,9 +118,10 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
     if (!script.trim()) throw new Error("Script is empty — paste a script on the New Video page.");
 
     // 1. ElevenLabs voiceover (+ word timings).
-    const voiceRow = getVoiceSnapStmt.get(runId) as { preset_voice_id: string | null } | undefined;
+    const voiceRow = getVoiceSnapStmt.get(runId) as { preset_voice_id: string | null; voice_speed: number | null } | undefined;
     const voiceover = await synthesizeVoiceover(runId, script, audioDir, {
       voiceOverride: voiceRow?.preset_voice_id ?? null,
+      speedOverride: voiceRow?.voice_speed ?? null,
     });
     const tVoice = Date.now();
     fs.writeFileSync(path.join(runDir, "words.json"), JSON.stringify(voiceover.words, null, 2), "utf-8");

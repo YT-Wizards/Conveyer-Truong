@@ -24,21 +24,21 @@ async function dispatchTts(
   runId: string,
   text: string,
   outPath: string,
-  options: { voiceOverride?: string | null; provider?: string }
+  options: { voiceOverride?: string | null; provider?: string; speedOverride?: number | null }
 ): Promise<void> {
   const provider = (options.provider || getSetting("TTS_PROVIDER") || "heygen").toLowerCase();
   if (provider === "heygen") {
-    await heygenTts(runId, text, outPath, options.voiceOverride);
+    await heygenTts(runId, text, outPath, options.voiceOverride, options.speedOverride);
   } else if (provider === "69labs") {
-    await labs69Tts(runId, text, outPath);
+    await labs69Tts(runId, text, outPath, options.speedOverride);
   } else if (provider === "elevenlabs") {
     await elevenLabs(text, outPath);
   } else if (provider === "openai") {
     await openaiTts(text, outPath);
   } else if (provider === "minimax") {
-    await minimaxTts(runId, text, outPath, options.voiceOverride);
+    await minimaxTts(runId, text, outPath, options.voiceOverride, options.speedOverride);
   } else if (provider === "genaipro") {
-    await genaiproTts(runId, text, outPath, options.voiceOverride);
+    await genaiproTts(runId, text, outPath, options.voiceOverride, options.speedOverride);
   } else {
     throw new Error(`Unknown TTS provider: ${provider}`);
   }
@@ -93,7 +93,7 @@ export async function synthesizeFullScript(
   runId: string,
   text: string,
   outPath: string,
-  options: { voiceOverride?: string | null; provider?: string } = {}
+  options: { voiceOverride?: string | null; provider?: string; speedOverride?: number | null } = {}
 ): Promise<TtsResult> {
   const provider = (options.provider || getSetting("TTS_PROVIDER") || "heygen").toLowerCase();
   log(runId, "info", `TTS full script (${provider}, ${text.length} chars)`, {
@@ -173,7 +173,7 @@ export async function synthesizeFullScript(
   return { filePath: outPath, durationSec };
 }
 
-async function labs69Tts(runId: string, text: string, outPath: string) {
+async function labs69Tts(runId: string, text: string, outPath: string, speedOverride?: number | null) {
   const voiceId = getSetting("TTS_VOICE_ID") || "en-US-GuyNeural";
   const voiceProviderRaw = (getSetting("TTS_VOICE_PROVIDER") || "edgetts").toLowerCase();
   const voiceProvider =
@@ -198,7 +198,7 @@ async function labs69Tts(runId: string, text: string, outPath: string) {
   if (voiceProvider === "elevenlabs") {
     const stability = parseFloatOr(getSetting("TTS_STABILITY"), NaN);
     const similarity = parseFloatOr(getSetting("TTS_SIMILARITY_BOOST"), NaN);
-    const speed = parseFloatOr(getSetting("TTS_SPEED"), NaN);
+    const speed = speedOverride ?? parseFloatOr(getSetting("TTS_SPEED"), NaN);
     const style = parseFloatOr(getSetting("TTS_STYLE"), NaN);
     const speakerBoost = getSetting("TTS_USE_SPEAKER_BOOST");
 
@@ -261,7 +261,8 @@ async function heygenTts(
   runId: string,
   text: string,
   outPath: string,
-  voiceOverride?: string | null
+  voiceOverride?: string | null,
+  speedOverride?: number | null
 ) {
   const apiKey = getSetting("HEYGEN_API_KEY");
   if (!apiKey) throw new Error("HEYGEN_API_KEY is not set — paste it in /settings");
@@ -275,8 +276,8 @@ async function heygenTts(
       "No HeyGen voice_id available — set HEYGEN_VOICE_ID in /settings, or add a voice_id to the channel profile in /prompts"
     );
 
-  // Optional speed control — reuse the global TTS_SPEED setting (clamped to HeyGen's 0.5–1.5).
-  const speedSetting = parseFloat(getSetting("TTS_SPEED"));
+  // Optional speed control — a per-channel speed override (studio) wins over the global TTS_SPEED (clamped to HeyGen's 0.5–1.5).
+  const speedSetting = speedOverride ?? parseFloat(getSetting("TTS_SPEED"));
   const speed = Number.isFinite(speedSetting)
     ? Math.max(0.5, Math.min(1.5, speedSetting))
     : undefined;
@@ -426,7 +427,8 @@ async function minimaxTts(
   runId: string,
   text: string,
   outPath: string,
-  voiceOverride?: string | null
+  voiceOverride?: string | null,
+  speedOverride?: number | null
 ) {
   const apiKey = getSetting("MINIMAX_API_KEY");
   if (!apiKey) throw new Error("MINIMAX_API_KEY is not set — paste it in /settings");
@@ -442,8 +444,8 @@ async function minimaxTts(
     );
   const model = getSetting("MINIMAX_MODEL") || "speech-02-hd";
 
-  // Optional speed control — reuse the global TTS_SPEED setting (MiniMax accepts 0.5–2.0).
-  const speedSetting = parseFloat(getSetting("TTS_SPEED"));
+  // Optional speed control — a per-channel speed override (studio) wins over the global TTS_SPEED (MiniMax accepts 0.5–2.0).
+  const speedSetting = speedOverride ?? parseFloat(getSetting("TTS_SPEED"));
   const speed = Number.isFinite(speedSetting)
     ? Math.max(0.5, Math.min(2.0, speedSetting))
     : 1.0;
@@ -555,7 +557,8 @@ async function genaiproTts(
   runId: string,
   text: string,
   outPath: string,
-  voiceOverride?: string | null
+  voiceOverride?: string | null,
+  speedOverride?: number | null
 ) {
   const apiKey = getSetting("GENAIPRO_API_KEY");
   if (!apiKey) throw new Error("GENAIPRO_API_KEY is not set — paste it in /settings");
@@ -581,7 +584,7 @@ async function genaiproTts(
   // missing/out-of-range value ("Speed must be between 0.7 and 1.2"), so we
   // always send one, defaulting to a neutral 1.0 when TTS_SPEED is unset.
   const body: Record<string, unknown> = { input: text, voice_id: voiceId, model_id: modelId };
-  body.speed = clamp(parseFloatOr(getSetting("TTS_SPEED"), 1.0), 0.7, 1.2);
+  body.speed = clamp(speedOverride ?? parseFloatOr(getSetting("TTS_SPEED"), 1.0), 0.7, 1.2);
   const style = parseFloatOr(getSetting("TTS_STYLE"), NaN);
   if (!Number.isNaN(style)) body.style = clamp(style, 0, 1);
   const similarity = parseFloatOr(getSetting("TTS_SIMILARITY_BOOST"), NaN);

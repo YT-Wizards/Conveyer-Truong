@@ -178,6 +178,8 @@ tryAddColumn("runs", "preset_content TEXT");
 tryAddColumn("runs", "preset_animation_motion TEXT");
 tryAddColumn("runs", "preset_image_prompt TEXT");
 tryAddColumn("runs", "preset_voice_id TEXT");
+// Snapshot of the channel's voiceover-speed override at run-create (NULL = global TTS_SPEED).
+tryAddColumn("runs", "voice_speed REAL");
 // Backfill for older prompt_presets rows (created before these columns existed)
 tryAddColumn("prompt_presets", "animation_motion TEXT");
 tryAddColumn("prompt_presets", "image_prompt TEXT");
@@ -195,6 +197,8 @@ tryAddColumn("avatars", "channel_id INTEGER");
 tryAddColumn("channels", "visual_prompt TEXT");
 // Per-channel ElevenLabs narration voice (NULL = global ELEVENLABS_VOICE_ID).
 tryAddColumn("channels", "voice_id TEXT");
+// Per-channel voiceover speed override (NULL = global TTS_SPEED). Same global-vs-channel model as voice_id.
+tryAddColumn("channels", "voice_speed REAL");
 
 // Avatar snapshot onto a run — so the pipeline reads a stable avatar even if the
 // library row is edited/deleted later. avatar_db_id is the library id; the

@@ -100,7 +100,7 @@ function alignmentToWords(a: Alignment, offsetMs: number): WordTiming[] {
   return words;
 }
 
-function voiceSettings(): Record<string, number | boolean> {
+function voiceSettings(speedOverride?: number | null): Record<string, number | boolean> {
   const out: Record<string, number | boolean> = {};
   const num = (k: string) => {
     const n = parseFloat(getSetting(k as Parameters<typeof getSetting>[0]));
@@ -109,7 +109,8 @@ function voiceSettings(): Record<string, number | boolean> {
   const stability = num("TTS_STABILITY");
   const similarity = num("TTS_SIMILARITY_BOOST");
   const style = num("TTS_STYLE");
-  const speed = num("TTS_SPEED");
+  // A per-channel speed override (studio) wins over the global TTS_SPEED setting.
+  const speed = typeof speedOverride === "number" && Number.isFinite(speedOverride) ? speedOverride : num("TTS_SPEED");
   const boost = getSetting("TTS_USE_SPEAKER_BOOST");
   if (!Number.isNaN(stability)) out.stability = Math.max(0, Math.min(1, stability));
   if (!Number.isNaN(similarity)) out.similarity_boost = Math.max(0, Math.min(1, similarity));
@@ -130,7 +131,7 @@ export async function synthesizeVoiceover(
   runId: string,
   script: string,
   outDir: string,
-  opts: { voiceOverride?: string | null } = {}
+  opts: { voiceOverride?: string | null; speedOverride?: number | null } = {}
 ): Promise<Voiceover> {
   const provider = (getSetting("VOICEOVER_PROVIDER") || "elevenlabs").toLowerCase();
   if (provider === "elevenlabs") {
@@ -148,12 +149,13 @@ async function synthesizeViaProvider(
   script: string,
   outDir: string,
   provider: string,
-  opts: { voiceOverride?: string | null }
+  opts: { voiceOverride?: string | null; speedOverride?: number | null }
 ): Promise<Voiceover> {
   log(runId, "info", `Voiceover via ${provider} (timing via Groq Whisper)`, { stage: "voiceover" });
   const outPath = path.join(outDir, "voiceover.mp3");
   const { durationSec } = await synthesizeFullScript(runId, script.trim(), outPath, {
     voiceOverride: opts.voiceOverride,
+    speedOverride: opts.speedOverride,
     provider,
   });
   const words = await alignWords(runId, outPath, script, durationSec);
@@ -336,7 +338,7 @@ async function synthesizeElevenLabs(
   runId: string,
   script: string,
   outDir: string,
-  opts: { voiceOverride?: string | null } = {}
+  opts: { voiceOverride?: string | null; speedOverride?: number | null } = {}
 ): Promise<Voiceover> {
   const apiKey = getSetting("ELEVENLABS_API_KEY");
   if (!apiKey) throw new Error("ELEVENLABS_API_KEY is not set — paste it in /settings.");
@@ -364,7 +366,7 @@ async function synthesizeElevenLabs(
       { stage: "voiceover" });
   }
 
-  const settings = voiceSettings();
+  const settings = voiceSettings(opts.speedOverride);
   const chunkPaths: string[] = [];
   const allWords: WordTiming[] = [];
   let offsetMs = 0;

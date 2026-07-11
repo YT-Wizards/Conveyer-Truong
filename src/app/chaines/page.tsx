@@ -11,6 +11,7 @@ interface Channel {
   ai_style: string | null;
   visual_prompt: string | null;
   voice_id: string | null;
+  voice_speed: number | null;
   interval_sec: number;
   format: string;
   avatar_id: number | null;
@@ -27,10 +28,11 @@ interface Draft {
   format: string;
   // User-facing:
   voice_id: string;
+  voice_speed: string;
   avatar_id: number | null;
 }
 
-const EMPTY: Draft = { name: "", visual_mode: "mix", ai_style: "", visual_prompt: "", interval_sec: 4.5, format: "1920x1080", voice_id: "", avatar_id: null };
+const EMPTY: Draft = { name: "", visual_mode: "mix", ai_style: "", visual_prompt: "", interval_sec: 4.5, format: "1920x1080", voice_id: "", voice_speed: "", avatar_id: null };
 
 export default function ChainesPage() {
   const tr = useT();
@@ -67,6 +69,7 @@ export default function ChainesPage() {
     return {
       name: d.name.trim(),
       voice_id: d.voice_id,
+      voice_speed: d.voice_speed,
       avatar_id: d.avatar_id,
       // Preserved from existing/default values — not user-editable here anymore.
       visual_mode: d.visual_mode,
@@ -99,6 +102,7 @@ export default function ChainesPage() {
       interval_sec: c.interval_sec,
       format: c.format,
       voice_id: c.voice_id ?? "",
+      voice_speed: c.voice_speed != null ? String(c.voice_speed) : "",
       avatar_id: c.avatar_id,
     });
   }
@@ -139,6 +143,13 @@ export default function ChainesPage() {
         <label className="label">{`${voiceLabel} ${tr("(optionnel — voix de cette chaîne)", "(optional — this channel's voice)")}`}</label>
         <input className="input" value={d.voice_id} onChange={(e) => set({ ...d, voice_id: e.target.value })}
           placeholder={tr("vide = voix globale (Paramètres)", "empty = global voice (Settings)")} />
+      </div>
+
+      <div>
+        <label className="label">{tr("Vitesse de la voix (optionnel)", "Voiceover speed (optional)")}</label>
+        <input className="input" type="number" step="0.01" min="0.7" max="1.2" value={d.voice_speed}
+          onChange={(e) => set({ ...d, voice_speed: e.target.value })}
+          placeholder={tr("vide = vitesse globale · 0.7 lent – 1.2 rapide", "empty = global speed · 0.7 slow – 1.2 fast")} />
       </div>
     </>
   );
