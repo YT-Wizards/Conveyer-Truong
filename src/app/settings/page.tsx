@@ -1,385 +1,143 @@
 "use client";
-import { useEffect, useState } from "react";
-import { MAIN_GROUPS } from "./_groups";
-import { GroupCard } from "./_group-card";
+import Link from "next/link";
+import { useT } from "../_i18n";
+import { AI_PROVIDERS, VOICE_PROVIDERS } from "@/lib/providers";
+import { useSettings } from "./_components/useSettings";
+import { SettingsField } from "./_components/SettingsField";
+import { KeyListField } from "./_components/KeyListField";
+import { ProviderAiFields } from "./_components/ProviderAiFields";
+import { MagnificBlock } from "./_components/MagnificBlock";
+import { ProviderVoiceFields } from "./_components/ProviderVoiceFields";
+import { FootageSources } from "./_components/FootageSources";
+import { AdvancedSection } from "./_components/AdvancedSection";
 
-interface StatsResp {
-  keyCount: number;
-  perKey: { image: number; tts: number; anim: number };
-  total: { image: number; tts: number; anim: number };
-  assembleConcurrency: number;
-  xfadeChunks: number;
-  animationEnabled: boolean;
-  animationRatio: number;
-}
+export default function ParametresPage() {
+  const tr = useT();
+  const { val, set, save, saving, savedAt, dirtyCount } = useSettings();
 
-type GdriveErrorKind = "api_not_enabled" | "auth_invalid" | "network" | "other";
+  const aiProvider = val("AI_PROVIDER") || "kie";
+  const voiceProvider = val("VOICEOVER_PROVIDER") || "elevenlabs";
 
-interface GdriveStatus {
-  connected: boolean;
-  email?: string;
-  error?: string;
-  errorKind?: GdriveErrorKind;
-  enableUrl?: string;
-  syncEnabled: boolean;
-  credentialsConfigured: boolean;
-}
-
-export default function SettingsPage() {
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [saved, setSaved] = useState(false);
-  const [revealing, setRevealing] = useState(false);
-  const [stats, setStats] = useState<StatsResp | null>(null);
-  const [gdrive, setGdrive] = useState<GdriveStatus | null>(null);
-
-  async function load(reveal = false) {
-    const [settingsR, statsR, gdriveR] = await Promise.all([
-      fetch(`/api/settings${reveal ? "?reveal=1" : ""}`).then((r) => r.json()),
-      fetch("/api/stats").then((r) => r.json()).catch(() => null),
-      fetch("/api/gdrive/status").then((r) => r.json()).catch(() => null),
-    ]);
-    setValues(settingsR);
-    setStats(statsR);
-    setGdrive(gdriveR);
-    setRevealing(reveal);
-  }
-
-  useEffect(() => {
-    load(false);
-  }, []);
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const gd = params.get("gdrive");
-    if (!gd) return;
-    if (gd === "connected") {
-      alert("Google Drive connected ✓");
-    } else if (gd === "error") {
-      alert(`Drive connection failed: ${params.get("reason") || "unknown error"}`);
-    }
-    window.history.replaceState({}, "", "/settings");
-    load(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  async function save() {
-    const cleaned: Record<string, string> = {};
-    for (const [k, v] of Object.entries(values)) {
-      const isSecret = k.includes("KEY") || k.includes("TOKEN") || k.includes("SECRET");
-      if (isSecret && typeof v === "string" && v.includes("…")) continue;
-      cleaned[k] = v;
-    }
-    const r = await fetch("/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(cleaned),
-    });
-    if (!r.ok) {
-      const j = await r.json().catch(() => ({}) as { error?: string });
-      alert(`Save failed: ${j.error || r.statusText}`);
-      return;
-    }
-    setSaved(true);
-    setTimeout(() => setSaved(false), 1500);
-    load(revealing);
-  }
-
-  async function disconnectGdrive() {
-    if (!confirm("Disconnect Google Drive? You'll need to re-authorize to upload again.")) return;
-    await fetch("/api/gdrive/disconnect", { method: "POST" });
-    load(revealing);
-  }
-
-  function connectGdrive() {
-    if (!gdrive?.credentialsConfigured) {
-      alert("Fill GDRIVE_CLIENT_ID and GDRIVE_CLIENT_SECRET, then click 'Save all changes' before connecting.");
-      return;
-    }
-    window.location.href = "/api/gdrive/oauth/start";
+  async function onSave() {
+    const r = await save();
+    if (!r.ok) alert(`${tr("Erreur", "Error")} : ${r.error}`);
   }
 
   return (
     <div>
-      <h1>Keys &amp; Settings</h1>
-      <p className="muted" style={{ marginBottom: 20, fontSize: 14 }}>
-        The keys below are the minimum to run the pipeline. Everything else (TTS, video model,
-        concurrency, FFmpeg) lives in <a href="/advanced">Advanced settings</a>.
+      <h1>{tr("Paramètres", "Settings")}</h1>
+      <p className="muted" style={{ marginBottom: 18, fontSize: 14 }}>
+        {tr(
+          "L'essentiel est visible ici. Stockées localement (SQLite), réutilisées automatiquement. Les clés masquées (•••) restent inchangées si vous n'y touchez pas.",
+          "The essentials are shown here. Stored locally (SQLite), reused automatically. Masked keys (•••) stay unchanged if you don't touch them."
+        )}
       </p>
 
-      <div
-        className="page-toolbar"
-        style={{
-          display: "flex",
-          gap: 8,
-          marginBottom: 18,
-          background: "var(--bg)",
-          padding: "10px 0",
-          zIndex: 10,
-        }}
-      >
-        <button className="btn-secondary" onClick={() => load(!revealing)}>
-          {revealing ? "Hide secret values" : "Reveal secret values"}
-        </button>
-        <button className="btn" onClick={save}>
-          {saved ? "Saved ✓" : "Save all changes"}
-        </button>
-      </div>
-
-      {/* ─── Parallel capacity ──────────────────────────────────────────── */}
-      {stats && stats.keyCount > 0 && (
-        <div className="card" style={{ marginBottom: 16 }}>
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "flex-start",
-              gap: 16,
-              flexWrap: "wrap",
-            }}
-          >
-            <div>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-                <h2 style={{ margin: 0 }}>Parallel capacity</h2>
-                {stats.keyCount >= 2 && (
-                  <span className="badge badge-success">× {stats.keyCount} keys</span>
-                )}
-              </div>
-              <div style={{ color: "var(--fg-muted)", fontSize: 13, lineHeight: 1.6 }}>
-                <strong style={{ color: "var(--fg)" }}>{stats.total.anim}</strong> video jobs ·{" "}
-                <strong style={{ color: "var(--fg)" }}>{stats.total.tts}</strong> TTS jobs running at once
-              </div>
-              {stats.keyCount === 1 && (
-                <div style={{ color: "var(--warning)", fontSize: 12, marginTop: 7 }}>
-                  Add a second / third 69labs key below to multiply parallel capacity — with 3 keys,
-                  generation is roughly 3× faster.
-                </div>
-              )}
-              {stats.keyCount >= 2 && (
-                <div style={{ color: "var(--success)", fontSize: 12, marginTop: 7 }}>
-                  Multi-key mode active — generation runs ~{stats.keyCount}× faster than with one key.
-                </div>
-              )}
-            </div>
-            <div className="faint" style={{ fontSize: 11, textAlign: "right" }}>
-              FFmpeg: {stats.assembleConcurrency} parallel clips
-              <br />
-              xfade chunks: {stats.xfadeChunks}
-            </div>
+      <div className="card" style={{ display: "grid", gap: 16 }}>
+        {/* Provider choices */}
+        <div className="grid-2" style={{ gap: 16 }}>
+          <div>
+            <label className="label">{tr("Fournisseur IA (images / vidéo)", "AI provider (images / video)")}</label>
+            <select className="input" value={aiProvider} onChange={(e) => set("AI_PROVIDER", e.target.value)}>
+              {AI_PROVIDERS.map((p) => <option key={p.id} value={p.id}>{p.selectLabel}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="label">{tr("Fournisseur de voix", "Voice provider")}</label>
+            <select className="input" value={voiceProvider} onChange={(e) => set("VOICEOVER_PROVIDER", e.target.value)}>
+              {VOICE_PROVIDERS.map((p) => <option key={p.id} value={p.id}>{p.selectLabel}</option>)}
+            </select>
           </div>
         </div>
-      )}
 
-      {/* ─── Required API keys ──────────────────────────────────────────── */}
-      {MAIN_GROUPS.map((g) => (
-        <GroupCard key={g.title} group={g} values={values} setValues={setValues} />
-      ))}
+        {/* Dynamic provider keys — only the selected providers' fields */}
+        <ProviderAiFields provider={aiProvider} val={val} set={set} />
 
-      {/* ─── Google Drive Sync ──────────────────────────────────────────── */}
-      <div className="card" style={{ marginBottom: 14 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-          <h2 style={{ margin: 0 }}>Google Drive Sync</h2>
-          <span className="badge badge-accent">OPTIONAL</span>
+        {/* Magnific settings — shown only when Magnific is the selected AI provider,
+            like every other provider. Values (MAGNIFIC_*) stay stored regardless, so
+            switching back restores them; the runtime fallback behavior is unchanged. */}
+        {aiProvider === "magnific" && <MagnificBlock val={val} set={set} />}
+
+        <ProviderVoiceFields provider={voiceProvider} val={val} set={set} />
+
+        {/* Global voiceover speed — compact; a channel can override it per-channel (Chaînes). */}
+        <div style={{ maxWidth: 280 }}>
+          <label className="label">{tr("Vitesse de la voix", "Voiceover speed")}</label>
+          <input
+            className="input"
+            type="number"
+            step="0.01"
+            min="0.7"
+            max="1.2"
+            value={val("TTS_SPEED")}
+            onChange={(e) => set("TTS_SPEED", e.target.value)}
+            placeholder="0.93"
+          />
+          <p className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+            {tr("0.7 lent – 1.2 rapide. Une chaîne peut la surcharger.", "0.7 slow – 1.2 fast. A channel can override this.")}
+          </p>
         </div>
-        <p className="muted" style={{ fontSize: 13, marginBottom: 16, lineHeight: 1.55 }}>
-          Auto-upload finished runs to your Google Drive. Final videos go to one folder, raw scene
-          clips plus metadata go to another — so the AI can later find relevant clips from past runs
-          to reuse.
-        </p>
 
-        {gdrive && (
-          <div
-            style={{
-              padding: "11px 13px",
-              borderRadius: "var(--r-sm)",
-              marginBottom: 16,
-              background: gdrive.connected
-                ? "var(--success-soft)"
-                : gdrive.error
-                  ? "var(--danger-soft)"
-                  : "var(--surface-2)",
-              border: `1px solid ${
-                gdrive.connected
-                  ? "rgba(74,222,128,0.3)"
-                  : gdrive.error
-                    ? "rgba(248,113,113,0.3)"
-                    : "var(--border)"
-              }`,
-            }}
-          >
-            {gdrive.connected ? (
-              <span style={{ color: "var(--success)", fontWeight: 600, fontSize: 13 }}>
-                ✓ Connected as <span style={{ color: "var(--fg)" }}>{gdrive.email || "(unknown email)"}</span>
-              </span>
-            ) : gdrive.error ? (
-              <div>
-                {gdrive.errorKind === "api_not_enabled" ? (
-                  <>
-                    <div style={{ color: "var(--danger)", fontWeight: 600, fontSize: 13 }}>
-                      Google Drive API is not enabled in your Google Cloud project
-                    </div>
-                    <div style={{ color: "var(--fg-muted)", fontSize: 12, marginTop: 6, lineHeight: 1.6 }}>
-                      Open the link below, click <strong>Enable</strong>, wait ~1 min, then refresh:
-                    </div>
-                    {gdrive.enableUrl && (
-                      <a
-                        href={gdrive.enableUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        style={{ fontSize: 12, marginTop: 6, display: "inline-block", wordBreak: "break-all" }}
-                      >
-                        {gdrive.enableUrl}
-                      </a>
-                    )}
-                  </>
-                ) : gdrive.errorKind === "auth_invalid" ? (
-                  <div style={{ color: "var(--danger)", fontWeight: 600, fontSize: 13 }}>
-                    Token expired or revoked — click <strong>Reconnect</strong>
-                  </div>
-                ) : gdrive.errorKind === "network" ? (
-                  <div style={{ color: "var(--warning)", fontWeight: 600, fontSize: 13 }}>
-                    Network error reaching Google — check your connection and refresh
-                  </div>
-                ) : (
-                  <div style={{ color: "var(--danger)", fontWeight: 600, fontSize: 13 }}>
-                    Drive connection issue — see details below
-                  </div>
-                )}
-                <details style={{ marginTop: 8 }}>
-                  <summary style={{ cursor: "pointer", color: "var(--fg-muted)", fontSize: 11 }}>
-                    Raw error
-                  </summary>
-                  <div
-                    className="mono"
-                    style={{ color: "var(--fg-muted)", fontSize: 11, marginTop: 4, whiteSpace: "pre-wrap" }}
-                  >
-                    {gdrive.error}
-                  </div>
-                </details>
-              </div>
-            ) : gdrive.credentialsConfigured ? (
-              <span style={{ color: "var(--warning)", fontWeight: 600, fontSize: 13 }}>
-                Not connected — click <strong>Connect Google Drive</strong> below
-              </span>
-            ) : (
-              <span style={{ color: "var(--fg-muted)", fontWeight: 600, fontSize: 13 }}>
-                Fill <code>GDRIVE_CLIENT_ID</code> + <code>GDRIVE_CLIENT_SECRET</code> below, click{" "}
-                <strong>Save all changes</strong>, then come back to connect.
-              </span>
+        {/* Avatar (HeyGen) — face engine; the API key is always needed for the avatar. The
+            HeyGen voice_id lives in the voice-provider section above, shown only when the
+            voice provider IS HeyGen (otherwise it's dormant, so we don't show it here). */}
+        <div style={{ display: "grid", gap: 16, borderTop: "1px solid var(--border)", paddingTop: 14 }}>
+          <div className="faint" style={{ fontSize: 12, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.06em" }}>
+            {tr("Avatar (HeyGen)", "Avatar (HeyGen)")}
+          </div>
+          <SettingsField label={tr("HeyGen — clé API", "HeyGen — API key")} settingKey="HEYGEN_API_KEY" val={val} set={set} />
+        </div>
+
+        {/* Essential global keys */}
+        <div className="grid-2" style={{ gap: 16 }}>
+          <KeyListField
+            label={tr("Pexels — clés API", "Pexels — API keys")}
+            settingKey="PEXELS_API_KEY"
+            val={val}
+            set={set}
+            placeholder={tr("Clé Pexels (ex. 563492ad…)", "Pexels key (e.g. 563492ad…)")}
+            addLabel={tr("+ Ajouter une clé", "+ Add another key")}
+            help={tr(
+              "Ajoutez plusieurs clés pour augmenter la limite — l'app alterne automatiquement entre les clés et attend la fin des limites de débit.",
+              "Add several keys to raise the rate-limit ceiling — the app rotates between them automatically and waits out rate limits."
             )}
-          </div>
-        )}
-
-        <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
-          {gdrive?.connected ? (
-            <>
-              <button className="btn-secondary" onClick={connectGdrive}>
-                Reconnect (switch account)
-              </button>
-              <button className="btn-danger" onClick={disconnectGdrive}>
-                Disconnect
-              </button>
-            </>
-          ) : (
-            <button className="btn" onClick={connectGdrive} disabled={!gdrive?.credentialsConfigured}>
-              Connect Google Drive
-            </button>
-          )}
+          />
+          <SettingsField label={tr("Google Gemini — clé API (requêtes visuelles)", "Google Gemini — API key (visual queries)")} settingKey="GOOGLE_API_KEY" val={val} set={set} />
         </div>
 
-        <div
-          className="card-inset"
-          style={{
-            marginBottom: 16,
-            padding: "11px 13px",
-            display: "flex",
-            alignItems: "center",
-            gap: 12,
-            flexWrap: "wrap",
-          }}
-        >
-          <label
-            style={{ display: "flex", alignItems: "center", gap: 9, cursor: "pointer", fontSize: 13, fontWeight: 600 }}
-          >
-            <input
-              type="checkbox"
-              checked={values.GDRIVE_SYNC_ENABLED === "1"}
-              onChange={(e) => setValues({ ...values, GDRIVE_SYNC_ENABLED: e.target.checked ? "1" : "" })}
-              style={{ width: 16, height: 16, accentColor: "var(--accent)" }}
-            />
-            <span>Auto-upload finished runs to Drive</span>
-          </label>
-          <span className="faint" style={{ fontSize: 11 }}>
-            Uploads final video + raw clips + metadata after each run. Saves with <strong>Save all changes</strong>.
-          </span>
-        </div>
-
-        <div style={{ display: "grid", gap: 16 }}>
-          {[
-            {
-              key: "GDRIVE_CLIENT_ID",
-              desc: "OAuth Client ID from Google Cloud Console (Web Application type).",
-              examples: "Format: 123456789-abc.apps.googleusercontent.com",
-            },
-            {
-              key: "GDRIVE_CLIENT_SECRET",
-              desc: "OAuth Client Secret from the same credential. Treated as a secret — masked after save.",
-              examples: "Format: GOCSPX-xxxxxxxxxxxxxxxx",
-            },
-            {
-              key: "GDRIVE_FINAL_VIDEOS_FOLDER_ID",
-              desc: "Drive folder ID for finished videos. Leave empty to auto-create `Conveyer Grok/Final Videos/` on first sync.",
-              examples: "From folder URL: drive.google.com/drive/folders/<THIS_PART>",
-            },
-            {
-              key: "GDRIVE_CLIPS_LIBRARY_FOLDER_ID",
-              desc: "Drive folder ID for per-run sub-folders with raw clips + metadata. Leave empty to auto-create `Conveyer Grok/Clips Library/`.",
-              examples: "Same format as above",
-            },
-          ].map((f) => (
-            <div key={f.key}>
-              <label className="label" style={{ fontWeight: 600, letterSpacing: "0.01em" }}>
-                {f.key}
-              </label>
-              <input
-                className="input"
-                value={values[f.key] ?? ""}
-                placeholder={`e.g. ${f.examples}`}
-                onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}
-              />
-              <div style={{ color: "var(--fg-muted)", fontSize: 12, marginTop: 6, lineHeight: 1.5 }}>{f.desc}</div>
-              <div className="mono faint" style={{ fontSize: 11, marginTop: 3 }}>
-                {f.examples}
-              </div>
+        <AdvancedSection title={tr("Avancé (optionnel)", "Advanced (optional)")}>
+          <div>
+            <label className="label">{tr("Média IA", "AI media")}</label>
+            <select className="input" value={val("KIE_AI_MEDIA") || "image"} onChange={(e) => set("KIE_AI_MEDIA", e.target.value)}>
+              <option value="image">{tr("Images seulement (photos + zoom)", "Images only (photos + zoom)")}</option>
+              <option value="auto">{tr("Auto (photos et vidéo)", "Auto (photos + video)")}</option>
+              <option value="video">{tr("Vidéo seulement (+ réaliste, + cher)", "Video only (more realistic, pricier)")}</option>
+            </select>
+            <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
+              {tr(
+                "S'applique au fournisseur IA choisi (kie.ai, 69labs ou Magnific). Par défaut : images seulement (le moins cher). Auto = mélange photos + vidéo selon le plan. Vidéo = tout en vidéo (le plus cher).",
+                "Applies to the chosen AI provider (kie.ai, 69labs or Magnific). Default: images only (cheapest). Auto = mix of photos + video per shot. Video = all video (priciest)."
+              )}
             </div>
-          ))}
-        </div>
+          </div>
+          <SettingsField label={tr("Secondes par visuel (durée d'un plan par défaut)", "Seconds per visual (default beat length)")} settingKey="SECONDS_PER_VISUAL" val={val} set={set} placeholder="4.5" />
+          <SettingsField label={tr("Style images IA par défaut", "Default AI image style")} settingKey="AI_IMAGE_STYLE" val={val} set={set} />
+          <SettingsField label={tr("Pixabay — clé API (optionnel)", "Pixabay — API key (optional)")} settingKey="PIXABAY_API_KEY" val={val} set={set} />
 
-        <details
-          className="card-inset"
-          style={{ marginTop: 16, padding: 14 }}
-        >
-          <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>
-            First-time setup — how to get Client ID / Secret
-          </summary>
-          <ol style={{ marginTop: 10, paddingLeft: 20, color: "var(--fg-muted)", fontSize: 12, lineHeight: 1.75 }}>
-            <li>
-              Open <a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud Console</a>
-            </li>
-            <li>Create a new project (or reuse an existing one)</li>
-            <li>APIs &amp; Services → Library → enable <strong>Google Drive API</strong></li>
-            <li>OAuth consent screen → <strong>External</strong> → add your Gmail to <strong>Test users</strong></li>
-            <li>Credentials → Create OAuth client → <strong>Web Application</strong></li>
-            <li>
-              Authorized redirect URI:{" "}
-              <code style={{ background: "var(--bg-deep)", padding: "2px 6px", borderRadius: 4 }}>
-                http://localhost:3000/api/gdrive/oauth/callback
-              </code>
-            </li>
-            <li>Copy <strong>Client ID</strong> + <strong>Client Secret</strong> into the fields above</li>
-            <li>Click <strong>Save all changes</strong> at the top</li>
-            <li>Then click <strong>Connect Google Drive</strong> — approve access in the browser tab</li>
-          </ol>
-        </details>
+          <FootageSources val={val} set={set} />
+
+          <div className="faint" style={{ fontSize: 12 }}>
+            {tr("Autres options avancées :", "Other advanced options:")}{" "}
+            <Link href="/full-settings">{tr("réglages complets →", "full settings →")}</Link>
+          </div>
+        </AdvancedSection>
+
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <button className="btn" onClick={onSave} disabled={saving || dirtyCount === 0}>
+            {saving ? tr("Enregistrement…", "Saving…") : tr("Enregistrer", "Save")}
+          </button>
+          {savedAt && <span className="faint" style={{ fontSize: 12.5 }}>{tr("Enregistré à", "Saved at")} {savedAt}</span>}
+        </div>
       </div>
     </div>
   );

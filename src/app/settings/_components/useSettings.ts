@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 export type Settings = Record<string, string>;
 
 /**
- * Shared settings state for the /parametres page and its field components.
+ * Shared settings state for the /settings page and its field components.
  * Loads masked settings from /api/settings, tracks dirty edits, and saves.
  * The POST handler skips values still containing the "…" mask, so untouched
  * secret fields are never overwritten — we just send the dirty diff.

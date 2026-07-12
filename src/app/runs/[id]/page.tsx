@@ -346,7 +346,7 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
                 Connect your Google account in Settings to save runs automatically and enable AI
                 search across past clips.
               </p>
-              <a className="btn-secondary" href="/settings">
+              <a className="btn-secondary" href="/full-settings">
                 Open Settings →
               </a>
             </>

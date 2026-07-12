@@ -423,7 +423,7 @@ export default function CostsPage() {
           <div className="muted" style={{ fontSize: 13 }}>Loading…</div>
         ) : subProviders.length === 0 && paygProviders.length === 0 ? (
           <div className="muted" style={{ fontSize: 13 }}>
-            No cost-relevant providers detected. Add API keys in <a href="/settings">Settings</a>.
+            No cost-relevant providers detected. Add API keys in <a href="/full-settings">Settings</a>.
           </div>
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>

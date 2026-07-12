@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
-import { ADVANCED_GROUPS } from "../settings/_groups";
-import { GroupCard } from "../settings/_group-card";
+import { ADVANCED_GROUPS } from "../full-settings/_groups";
+import { GroupCard } from "../full-settings/_group-card";
 
 /**
  * Advanced settings page. Pipeline behavior — TTS, video model, FFmpeg,
@@ -49,7 +49,7 @@ export default function AdvancedSettingsPage() {
       <h1>Advanced settings</h1>
       <p className="muted" style={{ marginBottom: 18, fontSize: 14 }}>
         Pipeline behavior — TTS, video model, FFmpeg, concurrency. Main API keys live in{" "}
-        <a href="/settings">Keys &amp; Settings</a>.
+        <a href="/full-settings">Keys &amp; Settings</a>.
       </p>
 
       <div

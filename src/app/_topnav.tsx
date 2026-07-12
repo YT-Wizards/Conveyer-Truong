@@ -9,10 +9,10 @@ type NavItem = { href: string; fr: string; en: string; exact?: boolean; beta?: b
 const NAV: NavItem[] = [
   { href: "/", fr: "Créer une vidéo", en: "Create a video", exact: true },
   { href: "/avatars", fr: "Avatars", en: "Avatars" },
-  { href: "/chaines", fr: "Chaînes", en: "Channels" },
+  { href: "/channels", fr: "Chaînes", en: "Channels" },
   { href: "/jobs", fr: "Jobs", en: "Jobs" },
   { href: "/costs", fr: "Coûts", en: "Costs", beta: true },
-  { href: "/parametres", fr: "Paramètres", en: "Settings" },
+  { href: "/settings", fr: "Paramètres", en: "Settings" },
 ];
 
 /** Small "beta" tag next to an in-development nav item (Costs — estimated figures). */

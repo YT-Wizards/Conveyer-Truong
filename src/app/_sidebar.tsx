@@ -91,7 +91,7 @@ const NAV: NavGroup[] = [
         ),
       },
       {
-        href: "/settings",
+        href: "/full-settings",
         label: "Keys & Settings",
         icon: (
           <svg {...iconProps}>

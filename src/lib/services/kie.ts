@@ -18,7 +18,7 @@ const BASE = "https://api.kie.ai";
 
 function kieKey(): string {
   const k = getSetting("KIE_API_KEY");
-  if (!k) throw new Error("KIE_API_KEY is not set — paste it in /parametres.");
+  if (!k) throw new Error("KIE_API_KEY is not set — paste it in /settings.");
   return k;
 }
 

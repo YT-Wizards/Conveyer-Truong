@@ -35,7 +35,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function magnificKey(): string {
   const k = getSetting("MAGNIFIC_API_KEY");
-  if (!k) throw new Error("MAGNIFIC_API_KEY is not set — paste it in /parametres.");
+  if (!k) throw new Error("MAGNIFIC_API_KEY is not set — paste it in /settings.");
   return k;
 }
 

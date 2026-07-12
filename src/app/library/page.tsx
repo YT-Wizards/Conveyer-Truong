@@ -119,7 +119,7 @@ export default function LibraryPage() {
           <p className="muted" style={{ fontSize: 13, marginBottom: 12, lineHeight: 1.5 }}>
             Connect your Google account in Settings — saved runs will appear here automatically.
           </p>
-          <a className="btn" href="/settings">
+          <a className="btn" href="/full-settings">
             Open Settings →
           </a>
         </div>

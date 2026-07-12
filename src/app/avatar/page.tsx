@@ -86,7 +86,7 @@ export default function AvatarPage() {
         <strong style={{ color: "var(--accent-hover)" }}>{stockPct}% Pexels stock</strong> /{" "}
         <strong style={{ color: "var(--accent-hover)" }}>{100 - stockPct}% AI</strong> ({videoModel}).
         Change the split (STOCK_RATIO_PERCENT) and Pexels key in{" "}
-        <a href="/settings">Keys &amp; Settings → Visual Source</a>.
+        <a href="/full-settings">Keys &amp; Settings → Visual Source</a>.
       </div>
 
       <div className="card" style={{ display: "grid", gap: 16 }}>
