@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { getSetting } from "../settings";
+import { defaultAiModel } from "../providers";
 import { checkCancelled } from "../cancellation";
 
 /**
@@ -18,7 +19,7 @@ const BASE = "https://api.kie.ai";
 
 function kieKey(): string {
   const k = getSetting("KIE_API_KEY");
-  if (!k) throw new Error("KIE_API_KEY is not set — paste it in /settings.");
+  if (!k) throw new Error("KIE_API_KEY is not set — paste it in /parametres.");
   return k;
 }
 
@@ -118,7 +119,7 @@ export async function generateImageUrl(
   prompt: string,
   aspectRatio = "16:9"
 ): Promise<string> {
-  const model = getSetting("KIE_IMAGE_MODEL") || "google/nano-banana";
+  const model = getSetting("KIE_IMAGE_MODEL") || defaultAiModel("kie", "image");
   if (runId) checkCancelled(runId); // never start a new billable kie job for a cancelled run
   const created = await kiePost<CreateTaskResp>("/api/v1/jobs/createTask", {
     model,
@@ -176,7 +177,7 @@ export async function generateVideoUrl(
   aspectRatio = "16:9",
   durationSec = 8
 ): Promise<string> {
-  const model = getSetting("KIE_VIDEO_MODEL") || "veo3_fast";
+  const model = getSetting("KIE_VIDEO_MODEL") || defaultAiModel("kie", "video");
   const duration = durationSec <= 4 ? 4 : durationSec <= 6 ? 6 : 8;
   if (runId) checkCancelled(runId); // never start a new billable kie job for a cancelled run
   const created = await kiePost<CreateTaskResp>("/api/v1/veo/generate", {

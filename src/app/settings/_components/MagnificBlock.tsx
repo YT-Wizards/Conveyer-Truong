@@ -3,14 +3,16 @@ import { useT } from "../../_i18n";
 import { SettingsField } from "./SettingsField";
 import type { Val, Set } from "./useSettings";
 
-/** Mystic model ids (Magnific "Image model"). */
-const MYSTIC_MODELS = ["realism", "super_real", "editorial_portraits", "fluid", "flexible", "zen"];
-
 /**
  * Persistent, always-visible Magnific configuration block. Rendered regardless of
  * which AI provider is selected, so Magnific (an additional provider / fallback)
  * can be configured without switching the primary AI provider. Reuses the existing
  * MAGNIFIC_* settings — no new keys, no duplicated controls.
+ *
+ * The Image/Video MODEL selectors are NOT here — they're rendered by
+ * ProviderModelFields (driven by the provider registry in src/lib/providers.ts), so
+ * the model lists live in exactly one place. This block owns only the Magnific
+ * controls the registry doesn't: API key, enable/fallback, retries, concurrency.
  */
 export function MagnificBlock({ val, set }: { val: Val; set: Set }) {
   const tr = useT();
@@ -66,20 +68,11 @@ export function MagnificBlock({ val, set }: { val: Val; set: Set }) {
       <details className="card-inset" style={{ padding: 14 }}>
         <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: 13 }}>{tr("Avancé", "Advanced")}</summary>
         <div style={{ display: "grid", gap: 16, marginTop: 14 }}>
-          <div className="grid-2" style={{ gap: 16 }}>
-            <div>
-              <label className="label">{tr("Modèle image (Mystic)", "Image model (Mystic)")}</label>
-              <select className="input" value={val("MAGNIFIC_IMAGE_MODEL") || "realism"} onChange={(e) => set("MAGNIFIC_IMAGE_MODEL", e.target.value)}>
-                {MYSTIC_MODELS.map((m) => <option key={m} value={m}>{m}</option>)}
-              </select>
-            </div>
-            <SettingsField
-              label={tr("Modèle vidéo (Hailuo)", "Video model (Hailuo)")}
-              settingKey="MAGNIFIC_VIDEO_MODEL"
-              val={val}
-              set={set}
-              placeholder="minimax-hailuo-02-1080p"
-            />
+          <div className="faint" style={{ fontSize: 12 }}>
+            {tr(
+              "Les modèles image / vidéo se choisissent ci-dessus (Modèle image / Modèle vidéo).",
+              "Image / video models are chosen above (Image model / Video model)."
+            )}
           </div>
           <div className="grid-2" style={{ gap: 16 }}>
             <SettingsField label={tr("Tentatives (retries)", "Retries")} settingKey="MAGNIFIC_RETRIES" val={val} set={set} placeholder="3" />

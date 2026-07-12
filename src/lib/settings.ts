@@ -1,5 +1,6 @@
 import db from "./db";
 import { isRetiredGeminiModel, replacementForGeminiModel } from "./services/gemini-models";
+import { defaultAiModel } from "./providers";
 
 /**
  * Keys the user can edit through the UI or via .env.
@@ -339,13 +340,16 @@ export const DEFAULTS: Record<SettingKey, string> = {
   // Images — Conveyer Grok is video-only. These defaults are kept only so
   // that legacy DB rows don't crash anything; the pipeline never reads them.
   IMAGE_PROVIDER: "off",
-  IMAGE_MODEL: "nano-banana-pro",
+  // Model defaults derive from the provider registry (src/lib/providers.ts) — the
+  // single source of truth — so a default lives in exactly one place. IMAGE_MODEL /
+  // ANIMATION_MODEL are the 69labs (Grok) b-roll model keys.
+  IMAGE_MODEL: defaultAiModel("69labs", "image"), // = "nano-banana-pro"
   IMAGE_RATIO: "16:9",
   IMAGE_RESOLUTION: "1k",
 
   // Animations — Conveyer Grok animates EVERY scene through Grok via 69labs.
   ANIMATION_PROVIDER: "69labs",
-  ANIMATION_MODEL: "grok-imagine-video",  // xAI Grok video via 69labs (text-to-video)
+  ANIMATION_MODEL: defaultAiModel("69labs", "video"),  // = "grok-imagine-video" — xAI Grok video via 69labs (text-to-video)
   ANIMATION_RATIO_PERCENT: "100",         // 100 % of scenes animated, no Ken-Burns mix
   ANIMATION_DISTRIBUTION: "all",
   ANIMATION_DURATION: "",                 // ignored by Grok (69labs hard-codes ~6s); applies only to non-Grok/non-Veo models
@@ -411,13 +415,13 @@ export const DEFAULTS: Record<SettingKey, string> = {
   // AI provider
   AI_PROVIDER: "kie",
   KIE_API_KEY: "",
-  KIE_IMAGE_MODEL: "google/nano-banana",
-  KIE_VIDEO_MODEL: "veo3_fast",
+  KIE_IMAGE_MODEL: defaultAiModel("kie", "image"), // = "google/nano-banana"
+  KIE_VIDEO_MODEL: defaultAiModel("kie", "video"), // = "veo3_fast"
   KIE_AI_MEDIA: "image",
   MAGNIFIC_API_KEY: "",
   MAGNIFIC_ENABLED: "1",
-  MAGNIFIC_IMAGE_MODEL: "realism",
-  MAGNIFIC_VIDEO_MODEL: "minimax-hailuo-02-1080p",
+  MAGNIFIC_IMAGE_MODEL: defaultAiModel("magnific", "image"), // = "realism"
+  MAGNIFIC_VIDEO_MODEL: defaultAiModel("magnific", "video"), // = "minimax-hailuo-02-1080p"
   MAGNIFIC_RESOLUTION: "2k",
   MAGNIFIC_RETRIES: "3",
   MAGNIFIC_CONCURRENCY: "2",
@@ -654,8 +658,9 @@ function forceVideoOnlyMode() {
     ["ANIMATION_RATIO_PERCENT", (v) => (v !== "100" ? "100" : null)],
     ["ANIMATION_DISTRIBUTION", (v) => (v !== "all" ? "all" : null)],
     ["IMAGE_PROVIDER", (v) => (v && v !== "off" ? "off" : null)],
-    // Migrate inherited Veo model IDs from Hum Conveyer template
-    ["ANIMATION_MODEL", (v) => (/^veo/i.test(v) ? "grok-imagine-video" : null)],
+    // Migrate inherited Veo model IDs from Hum Conveyer template → the 69labs video
+    // default (from the provider registry — single source, no drift).
+    ["ANIMATION_MODEL", (v) => (/^veo/i.test(v) ? defaultAiModel("69labs", "video") : null)],
   ];
   for (const [key, transform] of rules) {
     const row = getStmt.get(key) as { value: string } | undefined;

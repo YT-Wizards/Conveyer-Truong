@@ -6,6 +6,7 @@ import { useSettings } from "./_components/useSettings";
 import { SettingsField } from "./_components/SettingsField";
 import { KeyListField } from "./_components/KeyListField";
 import { ProviderAiFields } from "./_components/ProviderAiFields";
+import { ProviderModelFields } from "./_components/ProviderModelFields";
 import { MagnificBlock } from "./_components/MagnificBlock";
 import { ProviderVoiceFields } from "./_components/ProviderVoiceFields";
 import { FootageSources } from "./_components/FootageSources";
@@ -49,6 +50,10 @@ export default function ParametresPage() {
             </select>
           </div>
         </div>
+
+        {/* Generation model(s) for the selected AI provider — Image/Video, capability-driven,
+            populated from the provider registry with a recommended default + Custom… escape. */}
+        <ProviderModelFields provider={aiProvider} val={val} set={set} />
 
         {/* Dynamic provider keys — only the selected providers' fields */}
         <ProviderAiFields provider={aiProvider} val={val} set={set} />

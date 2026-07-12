@@ -3,7 +3,13 @@
  * and their dependent setting keys. Shared by the Settings page (dynamic key
  * display) and the Channels page (dynamic Voice-ID label). Pure data + helpers,
  * safe to import from client components (no DB/server imports).
+ *
+ * NOTE the `SettingKey` import below is TYPE-ONLY (erased at compile time), so this
+ * file stays client-safe — it never pulls settings.ts / better-sqlite3 into the
+ * client bundle, and there is no runtime import cycle (settings.ts imports the
+ * VALUES here; this file imports only the type back).
  */
+import type { SettingKey } from "./settings";
 
 export type VoiceProviderId = "elevenlabs" | "genaipro" | "69labs" | "heygen" | "minimax";
 
@@ -44,19 +50,109 @@ export function providerVoiceLabel(id: string | null | undefined): string {
 }
 
 export type AiProviderId = "kie" | "69labs" | "magnific";
+export type AiMedia = "image" | "video";
+
+/** One selectable generation model. `id` is the exact provider string persisted to the setting. */
+export interface AiModel {
+  id: string;
+  /** Friendly display name — the UI composes "(Recommended)" separately, so this stays clean/translatable. */
+  label: string;
+  /** The provider's recommended default for this media. Exactly one per model list. */
+  recommended?: boolean;
+}
+
+/** A provider's model catalog for one media, + the setting key the chosen model persists to. */
+export interface AiMediaCatalog {
+  key: SettingKey;
+  models: AiModel[];
+}
 
 export interface AiProviderMeta {
   id: AiProviderId;
   selectLabel: string;
   apiKey: string;
+  /**
+   * Per-media model catalogs. A media block is PRESENT only if the provider can
+   * generate that media — so the UI renders the Image select only when `image`
+   * exists and the Video select only when `video` exists (capability-driven; no
+   * dead fields). All three current providers do both.
+   *
+   * Only ids verified against each provider's API are listed; the UI's "Custom…"
+   * escape covers anything not yet catalogued. Each `recommended` id MUST match the
+   * corresponding `settings.ts` DEFAULT (settings.ts derives its default from here
+   * via `defaultAiModel`, so they cannot drift).
+   */
+  image?: AiMediaCatalog;
+  video?: AiMediaCatalog;
 }
 
 export const AI_PROVIDERS: AiProviderMeta[] = [
-  { id: "kie", selectLabel: "kie.ai (nano-banana / Veo)", apiKey: "KIE_API_KEY" },
-  { id: "69labs", selectLabel: "69labs (Grok)", apiKey: "LABS69_API_KEY" },
-  { id: "magnific", selectLabel: "Magnific AI (Mystic / Hailuo)", apiKey: "MAGNIFIC_API_KEY" },
+  {
+    id: "kie",
+    selectLabel: "kie.ai (nano-banana / Veo)",
+    apiKey: "KIE_API_KEY",
+    image: { key: "KIE_IMAGE_MODEL", models: [{ id: "google/nano-banana", label: "Nano Banana", recommended: true }] },
+    video: { key: "KIE_VIDEO_MODEL", models: [{ id: "veo3_fast", label: "Veo 3 Fast", recommended: true }] },
+  },
+  {
+    id: "69labs",
+    selectLabel: "69labs (Grok)",
+    apiKey: "LABS69_API_KEY",
+    image: {
+      key: "IMAGE_MODEL",
+      models: [
+        { id: "nano-banana-pro", label: "Nano Banana Pro", recommended: true },
+        { id: "imagen-4", label: "Imagen 4" },
+        { id: "seedream-4.5", label: "Seedream 4.5" },
+      ],
+    },
+    video: { key: "ANIMATION_MODEL", models: [{ id: "grok-imagine-video", label: "Grok Imagine Video", recommended: true }] },
+  },
+  {
+    id: "magnific",
+    selectLabel: "Magnific AI (Mystic / Hailuo)",
+    apiKey: "MAGNIFIC_API_KEY",
+    image: {
+      key: "MAGNIFIC_IMAGE_MODEL",
+      models: [
+        { id: "realism", label: "Realism", recommended: true },
+        { id: "zen", label: "Zen" },
+        { id: "flexible", label: "Flexible" },
+        { id: "fluid", label: "Fluid" },
+        { id: "super_real", label: "Super Real" },
+        { id: "editorial_portraits", label: "Editorial Portraits" },
+      ],
+    },
+    video: { key: "MAGNIFIC_VIDEO_MODEL", models: [{ id: "minimax-hailuo-02-1080p", label: "Hailuo 02 (1080p)", recommended: true }] },
+  },
 ];
 
 export function aiProviderMeta(id: string | null | undefined): AiProviderMeta {
   return AI_PROVIDERS.find((p) => p.id === id) ?? AI_PROVIDERS[0];
+}
+
+/** The provider's catalog for one media, or undefined if it can't generate that media. */
+export function aiMediaCatalog(id: string | null | undefined, media: AiMedia): AiMediaCatalog | undefined {
+  const meta = aiProviderMeta(id);
+  return media === "image" ? meta.image : meta.video;
+}
+
+/** Supported models for a provider+media (empty if the provider lacks that media). */
+export function aiModelsFor(id: string | null | undefined, media: AiMedia): AiModel[] {
+  return aiMediaCatalog(id, media)?.models ?? [];
+}
+
+/**
+ * The recommended default model id for a provider+media — the SINGLE SOURCE OF TRUTH
+ * consumed by settings.ts DEFAULTS and the runtime `|| fallback`. Falls back to the
+ * first listed model, then "" (media absent).
+ */
+export function defaultAiModel(id: string | null | undefined, media: AiMedia): string {
+  const models = aiModelsFor(id, media);
+  return (models.find((m) => m.recommended) ?? models[0])?.id ?? "";
+}
+
+/** True if `modelId` is a catalogued model for the provider+media (drives Custom… detection + save coercion). */
+export function isSupportedAiModel(id: string | null | undefined, media: AiMedia, modelId: string): boolean {
+  return aiModelsFor(id, media).some((m) => m.id === modelId);
 }

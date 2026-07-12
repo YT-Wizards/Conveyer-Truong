@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { getSetting } from "../settings";
+import { defaultAiModel } from "../providers";
 import { checkCancelled } from "../cancellation";
 import { pLimit } from "../plimit";
 import { log } from "../logger";
@@ -35,7 +36,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function magnificKey(): string {
   const k = getSetting("MAGNIFIC_API_KEY");
-  if (!k) throw new Error("MAGNIFIC_API_KEY is not set — paste it in /settings.");
+  if (!k) throw new Error("MAGNIFIC_API_KEY is not set — paste it in /parametres.");
   return k;
 }
 
@@ -202,7 +203,7 @@ function toMagnificAspect(ratio: string): string {
 
 /** Generate one image from a text prompt via Mystic. Returns the image URL. */
 export async function generateMagnificImageUrl(runId: string, prompt: string, aspectRatio = "16:9"): Promise<string> {
-  const model = getSetting("MAGNIFIC_IMAGE_MODEL") || "realism";
+  const model = getSetting("MAGNIFIC_IMAGE_MODEL") || defaultAiModel("magnific", "image");
   const resolution = getSetting("MAGNIFIC_RESOLUTION") || "2k";
   return runMagnificTask(
     runId,
@@ -227,7 +228,7 @@ export async function generateMagnificImageUrl(runId: string, prompt: string, as
  * editing has a real, documented implementation.
  */
 export async function editMagnificImageUrl(runId: string, prompt: string, inputImagePath: string, aspectRatio = "16:9"): Promise<string> {
-  const model = getSetting("MAGNIFIC_IMAGE_MODEL") || "realism";
+  const model = getSetting("MAGNIFIC_IMAGE_MODEL") || defaultAiModel("magnific", "image");
   const resolution = getSetting("MAGNIFIC_RESOLUTION") || "2k";
   const b64 = fs.readFileSync(inputImagePath).toString("base64");
   return runMagnificTask(
@@ -260,7 +261,7 @@ export async function generateMagnificVideoUrl(
   _durationSec = 6,
   firstFramePath?: string
 ): Promise<string> {
-  const model = getSetting("MAGNIFIC_VIDEO_MODEL") || "minimax-hailuo-02-1080p";
+  const model = getSetting("MAGNIFIC_VIDEO_MODEL") || defaultAiModel("magnific", "video");
   const body: Record<string, unknown> = {
     prompt: prompt.slice(0, 2000),
     duration: 6, // Hailuo 1080p only supports 6s (documented)
