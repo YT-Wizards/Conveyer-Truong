@@ -5,8 +5,11 @@ const insertLog = db.prepare(
   "INSERT INTO run_logs (run_id, ts, level, stage, message, data_json) VALUES (?, ?, ?, ?, ?, ?)"
 );
 
-const getLogsStmt = db.prepare(
-  "SELECT id, ts, level, stage, message, data_json FROM run_logs WHERE run_id = ? ORDER BY id ASC"
+// Incremental read: only rows newer than `sinceId`. Hits idx_run_logs_run
+// (run_id, id) as a range scan, so it stays O(new rows) no matter how long the
+// run's total history is. `sinceId = 0` returns the full history (ids start at 1).
+const getLogsSinceStmt = db.prepare(
+  "SELECT id, ts, level, stage, message, data_json FROM run_logs WHERE run_id = ? AND id > ? ORDER BY id ASC"
 );
 
 export type LogLevel = "info" | "warn" | "error" | "success" | "debug";
@@ -61,7 +64,13 @@ export function subscribe(runId: string, handler: (e: LogEntry) => void) {
   return () => bus.off(ev, handler);
 }
 
-export function getLogs(runId: string): LogEntry[] {
+/**
+ * Return this run's log rows with id > sinceId (ascending). Pass sinceId = 0
+ * (the default) for the full history. The polling UI passes the id of the last
+ * row it has, so each poll transfers only the new lines — the whole "incremental
+ * log loading" contract lives here.
+ */
+export function getLogsSince(runId: string, sinceId = 0): LogEntry[] {
   type Row = {
     id: number;
     ts: string;
@@ -70,7 +79,7 @@ export function getLogs(runId: string): LogEntry[] {
     message: string;
     data_json: string | null;
   };
-  const rows = getLogsStmt.all(runId) as Row[];
+  const rows = getLogsSinceStmt.all(runId, sinceId) as Row[];
   return rows.map((r) => ({
     id: r.id,
     ts: r.ts,
@@ -80,4 +89,9 @@ export function getLogs(runId: string): LogEntry[] {
     message: r.message,
     data: r.data_json ? JSON.parse(r.data_json) : undefined,
   }));
+}
+
+/** Full log history for a run (equivalent to getLogsSince(runId, 0)). */
+export function getLogs(runId: string): LogEntry[] {
+  return getLogsSince(runId, 0);
 }

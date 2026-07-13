@@ -51,7 +51,15 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
   const [drive, setDrive] = useState<DriveStatus | null>(null);
   const [uploadingDrive, setUploadingDrive] = useState(false);
   const [resuming, setResuming] = useState(false);
-  const tail = useRef<HTMLDivElement>(null);
+  // Incremental log streaming state (survives polls, resets on remount/refresh):
+  //   lastSeenId — highest log id already in `logs`; sent as ?sinceId so each poll
+  //                fetches only NEW rows (append, never re-download the history).
+  //   logBox     — the scrollable log container.
+  //   stickBottom— true while the user is parked at the bottom; only then do we
+  //                auto-scroll on new lines, so scrolling up to read is preserved.
+  const lastSeenId = useRef(0);
+  const logBox = useRef<HTMLDivElement>(null);
+  const stickBottom = useRef(true);
 
   useEffect(() => {
     let alive = true;
@@ -60,7 +68,10 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
       // A deleted job 404s here — surface a clean "deleted" state and STOP polling
       // (otherwise the interval would 404 this endpoint forever, and any child
       // request like the <video> src / download would keep hitting a gone file).
-      const runResp = await fetch(`/api/runs/${id}`);
+      // Ask only for logs newer than what we already have. First tick after mount
+      // (or a browser refresh) has lastSeenId=0 → full history; every tick after
+      // that transfers just the delta. Identical for fresh / refresh / resume.
+      const runResp = await fetch(`/api/runs/${id}?sinceId=${lastSeenId.current}`);
       if (!alive) return;
       if (runResp.status === 404) {
         setNotFound(true);
@@ -75,7 +86,14 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
       if (!alive) return;
       setRun(runR.run as Run);
       setCanResume(!!runR.canResume);
-      setLogs(Array.isArray(runR.logs) ? (runR.logs as LogEntry[]) : []);
+      const fresh = Array.isArray(runR.logs) ? (runR.logs as LogEntry[]) : [];
+      if (fresh.length) {
+        // The query already guarantees id > lastSeenId, so these are strictly new
+        // — append, never replace, so existing rows don't flicker and there are no
+        // duplicates. Advance the cursor to the last row we appended.
+        lastSeenId.current = fresh[fresh.length - 1].id ?? lastSeenId.current;
+        setLogs((prev) => [...prev, ...fresh]);
+      }
       setAssets(assetsR as AssetsResponse);
       setDrive(driveR as DriveStatus | null);
     }
@@ -87,9 +105,14 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
     };
   }, [id]);
 
+  // Auto-scroll to the newest line ONLY when the user is already at the bottom,
+  // so a live tail keeps following (like a fresh generation) but scrolling up to
+  // read history is never yanked away. Runs on real appends only (logs identity
+  // changes solely when new rows arrive), so there's no per-poll scroll churn.
   useEffect(() => {
-    tail.current?.scrollIntoView({ behavior: "smooth" });
-  }, [logs.length]);
+    const el = logBox.current;
+    if (el && stickBottom.current) el.scrollTop = el.scrollHeight;
+  }, [logs]);
 
   async function cancel() {
     if (!confirm("Stop this run? Already generated files stay on disk, but no new progress will be made.")) return;
@@ -387,6 +410,11 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
           </button>
         </div>
         <div
+          ref={logBox}
+          onScroll={() => {
+            const el = logBox.current;
+            if (el) stickBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+          }}
           className="mono"
           style={{
             background: "var(--bg-deep)",
@@ -406,7 +434,6 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
               <span style={{ color: "var(--fg-muted)" }}>{l.message}</span>
             </div>
           ))}
-          <div ref={tail} />
         </div>
       </div>
 
