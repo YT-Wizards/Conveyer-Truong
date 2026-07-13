@@ -91,6 +91,23 @@ describe("failRun (crash backstop)", () => {
   });
 });
 
+describe("isBenignFrameworkError (uncaughtException filter)", () => {
+  it("treats client-disconnect stream errors as benign (do NOT exit)", () => {
+    const byCode = Object.assign(new Error("Invalid state: Controller is already closed"), {
+      code: "ERR_INVALID_STATE",
+    });
+    expect(lifecycle.isBenignFrameworkError(byCode)).toBe(true);
+    // message-only match (some throws lose the code)
+    expect(lifecycle.isBenignFrameworkError(new Error("Invalid state: Controller is already closed"))).toBe(true);
+  });
+
+  it("treats genuine pipeline faults as fatal (WILL exit → recover)", () => {
+    expect(lifecycle.isBenignFrameworkError(new Error("ffmpeg exited with code 1"))).toBe(false);
+    expect(lifecycle.isBenignFrameworkError(new TypeError("cannot read properties of undefined"))).toBe(false);
+    expect(lifecycle.isBenignFrameworkError(undefined)).toBe(false);
+  });
+});
+
 describe("multi-process detection", () => {
   it("counts another live process as a peer and reaps a dead one", () => {
     // A row for a definitely-dead pid → reaped, not counted.

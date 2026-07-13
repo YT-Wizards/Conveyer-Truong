@@ -135,7 +135,32 @@ export function failRun(runId: string, reason: string): void {
 let crashHandlersInstalled = false;
 let crashing = false;
 
+/**
+ * Errors we must NOT treat as fatal. Next.js deliberately installs its own
+ * uncaughtException handler that logs-and-survives, because some faults have no
+ * bearing on request handling — most notably a client disconnecting mid-stream,
+ * which throws "Invalid state: Controller is already closed" (ERR_INVALID_STATE)
+ * from the web-stream controller, asynchronously, long after the route returned.
+ * Exiting on these would restart the whole server every time a browser closes a
+ * video tab. These are framework/transport noise, never a pipeline fault, so we
+ * log and keep serving. Genuine faults fall through to the crash path.
+ */
+export function isBenignFrameworkError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ERR_INVALID_STATE") return true; // controller/stream already closed
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  return /Controller is already closed|Invalid state/i.test(msg);
+}
+
 function onUncaughtException(err: unknown): void {
+  // Framework/transport disconnect noise (e.g. a client aborting a media stream)
+  // is not a pipeline fault — log and keep serving, exactly as Next.js intends.
+  // Checked BEFORE the `crashing` guard so it never latches the teardown flag.
+  if (isBenignFrameworkError(err)) {
+    // eslint-disable-next-line no-console
+    console.error("[run-lifecycle] ignored benign framework uncaughtException (server kept alive):", err);
+    return;
+  }
   if (crashing) return; // a fault while we're already tearing down — don't loop
   crashing = true;
   const ids = [...activeRuns];
