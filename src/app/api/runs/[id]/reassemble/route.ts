@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { ensureInit } from "@/lib/init";
 import { resumeRun, canResumeRun } from "@/lib/pipeline";
 import { resumeStudioPipeline, canResumeStudioRun, getRunMode } from "@/lib/studio-pipeline";
-import { isRunActive } from "@/lib/run-lifecycle";
+import { isRunActive, failRun } from "@/lib/run-lifecycle";
 
 /**
  * Resume a failed / partial run.
@@ -41,6 +41,10 @@ export async function POST(_: Request, ctx: { params: Promise<{ id: string }> })
       );
     }
     resumeStudioPipeline(id).catch((e) => {
+      // Backstop for a rejection that escaped the resume pipeline's own
+      // try/catch/finally: mark the run failed + release its lock in-process.
+      const msg = e instanceof Error ? e.message : String(e);
+      failRun(id, `Resume failed to start or crashed unexpectedly: ${msg}`);
       // eslint-disable-next-line no-console
       console.error("studio resume crash", e);
     });
@@ -60,6 +64,8 @@ export async function POST(_: Request, ctx: { params: Promise<{ id: string }> })
 
   // Fire-and-forget — the run page streams logs over SSE.
   resumeRun(id).catch((e) => {
+    const msg = e instanceof Error ? e.message : String(e);
+    failRun(id, `Resume failed to start or crashed unexpectedly: ${msg}`);
     // eslint-disable-next-line no-console
     console.error("resume crash", e);
   });

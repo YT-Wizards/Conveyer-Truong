@@ -69,3 +69,48 @@ describe("in-process duplicate-Resume lock", () => {
     expect(lifecycle.isRunActive(id)).toBe(false); // lock released on completion
   });
 });
+
+describe("failRun (crash backstop)", () => {
+  it("marks a running/pending run 'error' and releases its lock", () => {
+    const id = "fail-run";
+    insertRun(id, "running", null);
+    lifecycle.beginRun(id);
+    expect(lifecycle.isRunActive(id)).toBe(true);
+
+    lifecycle.failRun(id, "boom");
+
+    expect(statusOf(id)).toBe("error");
+    expect(lifecycle.isRunActive(id)).toBe(false); // lock released → no leaked lock
+  });
+
+  it("never clobbers a terminal run's status", () => {
+    const id = "fail-run-done";
+    insertRun(id, "done", null);
+    lifecycle.failRun(id, "should not apply");
+    expect(statusOf(id)).toBe("done"); // guarded to running/pending only
+  });
+});
+
+describe("multi-process detection", () => {
+  it("counts another live process as a peer and reaps a dead one", () => {
+    // A row for a definitely-dead pid → reaped, not counted.
+    db.prepare("INSERT INTO app_instances (instance_id, pid) VALUES ('dead-peer', 2147483646)").run();
+    // A row for a definitely-alive pid (this test process itself) under a
+    // DIFFERENT instance id → counted as a live peer.
+    db.prepare("INSERT INTO app_instances (instance_id, pid) VALUES ('live-peer', ?)").run(process.pid);
+
+    const peers = lifecycle.registerInstanceAndCountPeers();
+
+    expect(peers).toBe(1); // only the live one
+    // dead row reaped
+    expect(db.prepare("SELECT 1 FROM app_instances WHERE instance_id = 'dead-peer'").get()).toBeUndefined();
+    // self registered
+    const self = db.prepare("SELECT pid FROM app_instances WHERE instance_id = ?").get(lifecycle.INSTANCE_ID) as { pid: number } | undefined;
+    expect(self?.pid).toBe(process.pid);
+  });
+
+  it("reports no peers when the DB holds only this process", () => {
+    db.prepare("DELETE FROM app_instances WHERE instance_id <> ?").run(lifecycle.INSTANCE_ID);
+    expect(lifecycle.registerInstanceAndCountPeers()).toBe(0); // self is never its own peer
+  });
+});

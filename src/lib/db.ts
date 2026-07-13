@@ -68,6 +68,18 @@ db.exec(`
     output_path TEXT
   );
 
+  -- Live app-process registry (DIAGNOSTIC ONLY — clustering is NOT supported).
+  -- Each process inserts one row at startup and deletes it on clean exit. On
+  -- boot we prune rows whose pid is no longer alive and warn if any OTHER live
+  -- process is already using this database (PM2 cluster / a second next-start),
+  -- which would corrupt run state and duplicate paid generations. No heartbeat:
+  -- liveness is decided by an OS pid probe (process.kill pid 0) at boot only.
+  CREATE TABLE IF NOT EXISTS app_instances (
+    instance_id TEXT PRIMARY KEY,
+    pid INTEGER NOT NULL,
+    started_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
   CREATE TABLE IF NOT EXISTS run_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id TEXT NOT NULL,

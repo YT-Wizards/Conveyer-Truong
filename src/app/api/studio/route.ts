@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import db from "@/lib/db";
 import { ensureInit } from "@/lib/init";
 import { runStudioPipeline } from "@/lib/studio-pipeline";
+import { failRun } from "@/lib/run-lifecycle";
 import { sanitizeFolderName, pickAvailableFolderName } from "@/lib/run-paths";
 import { getPromptPreset } from "@/lib/prompts";
 import { getAvatar } from "@/lib/avatars";
@@ -150,6 +151,11 @@ export async function POST(req: Request) {
   }
 
   runStudioPipeline(id, script).catch((e) => {
+    // Backstop for a rejection that escaped the pipeline's own try/catch/finally
+    // (e.g. a fault before the try, or in the catch/finally): mark the run failed
+    // and release its lock in-process, so it isn't stuck until the next restart.
+    const msg = e instanceof Error ? e.message : String(e);
+    failRun(id, `Pipeline failed to start or crashed unexpectedly: ${msg}`);
     // eslint-disable-next-line no-console
     console.error("studio pipeline crash", e);
   });

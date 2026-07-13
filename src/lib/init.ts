@@ -2,7 +2,7 @@
 // settings/prompts and recover runs orphaned by a previous process.
 import { seedDefaults } from "./settings";
 import { seedPromptDefaults } from "./prompts";
-import { reconcileOrphanedRuns } from "./run-lifecycle";
+import { initRunLifecycle } from "./run-lifecycle";
 
 let inited = false;
 export function ensureInit() {
@@ -10,8 +10,11 @@ export function ensureInit() {
   inited = true; // set first: ensureInit is synchronous, so this also guards re-entry
   seedDefaults();
   seedPromptDefaults();
-  // Recover runs left "running"/"pending" by a dead process (reboot / PM2 /
-  // crash / power loss) → "interrupted". Runs BEFORE any pipeline starts in this
-  // process, so it only ever touches orphans. See run-lifecycle.ts.
-  reconcileOrphanedRuns();
+  // Run lifecycle bootstrap (once per process, BEFORE any pipeline starts here):
+  //  • install process-level crash handlers (uncaughtException → fail active runs
+  //    + exit; unhandledRejection → log),
+  //  • detect + warn on unsupported multi-process deployments,
+  //  • recover runs orphaned by a dead process → "interrupted".
+  // See run-lifecycle.ts.
+  initRunLifecycle();
 }
