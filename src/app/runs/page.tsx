@@ -5,7 +5,7 @@ import Link from "next/link";
 interface RunRow {
   id: string;
   title: string | null;
-  status: "pending" | "running" | "done" | "error" | "cancelled";
+  status: "pending" | "running" | "done" | "error" | "cancelled" | "interrupted";
   created_at: string;
   updated_at: string;
   output_path: string | null;

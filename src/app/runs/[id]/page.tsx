@@ -12,7 +12,7 @@ interface LogEntry {
 interface Run {
   id: string;
   title: string | null;
-  status: "pending" | "running" | "done" | "error" | "cancelled";
+  status: "pending" | "running" | "done" | "error" | "cancelled" | "interrupted";
   output_path: string | null;
 }
 interface SceneAsset {
@@ -45,6 +45,7 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
   const { id } = use(params);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [run, setRun] = useState<Run | null>(null);
+  const [canResume, setCanResume] = useState(false);
   const [notFound, setNotFound] = useState(false);
   const [assets, setAssets] = useState<AssetsResponse | null>(null);
   const [drive, setDrive] = useState<DriveStatus | null>(null);
@@ -73,6 +74,7 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
       ]);
       if (!alive) return;
       setRun(runR.run as Run);
+      setCanResume(!!runR.canResume);
       setLogs(Array.isArray(runR.logs) ? (runR.logs as LogEntry[]) : []);
       setAssets(assetsR as AssetsResponse);
       setDrive(driveR as DriveStatus | null);
@@ -216,21 +218,27 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
         </div>
       </div>
 
-      {/* ─── Resume banner — failed/cancelled run with assets on disk ────── */}
-      {(run?.status === "error" || run?.status === "cancelled") &&
-        assets &&
-        assets.scenes.length > 0 &&
-        !assets.finalExists && (
+      {/* ─── Resume banner — resumable run (interrupted / failed / cancelled) ─
+          Shown from the REAL backend capability (canResume), not from scene-asset
+          layout: studio runs never create scene assets, so the old scenes.length
+          gate hid Resume for every studio run. "interrupted" = a pipeline killed
+          by a server/PM2/power restart, recovered on startup. */}
+      {(run?.status === "interrupted" || run?.status === "error" || run?.status === "cancelled") &&
+        canResume &&
+        !assets?.finalExists && (
           <div
             className="card"
             style={{ marginBottom: 14, borderColor: "rgba(252,211,77,0.4)" }}
           >
-            <h2 style={{ marginBottom: 6 }}>Run incomplete — can be resumed</h2>
+            <h2 style={{ marginBottom: 6 }}>
+              {run?.status === "interrupted"
+                ? "Generation was interrupted — can be resumed"
+                : "Run incomplete — can be resumed"}
+            </h2>
             <p className="muted" style={{ fontSize: 13, marginBottom: 12, lineHeight: 1.55 }}>
-              {assets.scenes.length} scene{assets.scenes.length === 1 ? "" : "s"} already have
-              assets on disk. <strong style={{ color: "var(--fg)" }}>Resume</strong> regenerates
-              only the missing scenes, then re-assembles the final video and re-uploads to Drive —
-              clips you already paid for are not regenerated.
+              Work already on disk is kept. <strong style={{ color: "var(--fg)" }}>Resume</strong>{" "}
+              regenerates only what's missing, then re-assembles the final video — clips you already
+              paid for are not regenerated.
             </p>
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
               <button className="btn" onClick={resume} disabled={resuming}>

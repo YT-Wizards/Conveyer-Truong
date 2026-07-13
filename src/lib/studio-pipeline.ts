@@ -15,6 +15,7 @@ import { acquireVisual, createTopicPool } from "./services/visual-source";
 import { generateAvatarClip, type AvatarHandle } from "./services/heygen-video";
 import { assembleStudioVideo, sliceAudio, decodeToWav, type RenderBeat } from "./services/studio-assemble";
 import { recordHeygen } from "./services/cost-ledger";
+import { beginRun, endRun } from "./run-lifecycle";
 
 /**
  * AVATAR DOCUMENTARY pipeline.
@@ -102,6 +103,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
   try {
     clearCancelled(runId);
     updateRun.run("running", null, runId);
+    beginRun(runId); // claim ownership + take the in-process lock (blocks duplicate Resume)
     // Phase 0 — per-stage timing baseline (additive, observability only; no
     // behavior/concurrency change). Stage marks are taken at each stage boundary
     // and summarized in one PERF log line at the end.
@@ -344,6 +346,8 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
       log(runId, "error", `Pipeline crashed: ${msg}`, { stage: "pipeline" });
       updateRun.run("error", null, runId);
     }
+  } finally {
+    endRun(runId); // release the in-process lock (run is terminal: done/error/cancelled)
   }
 }
 
@@ -428,6 +432,7 @@ export async function resumeStudioPipeline(runId: string): Promise<void> {
   try {
     clearCancelled(runId);
     updateRun.run("running", null, runId);
+    beginRun(runId); // claim ownership + take the in-process lock (blocks duplicate Resume)
     const tStart = Date.now();
     const cfg = readConfig(runId);
     const avatar = readAvatar(runId);
@@ -582,6 +587,8 @@ export async function resumeStudioPipeline(runId: string): Promise<void> {
       log(runId, "error", `Resume crashed: ${msg}`, { stage: "pipeline" });
       updateRun.run("error", null, runId);
     }
+  } finally {
+    endRun(runId); // release the in-process lock (run is terminal: done/error/cancelled)
   }
 }
 

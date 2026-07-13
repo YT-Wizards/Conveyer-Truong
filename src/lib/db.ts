@@ -217,4 +217,10 @@ tryAddColumn("runs", "avatar_motion_prompt TEXT");
 // hidden everywhere and unreachable — it survives only for cost accounting.
 tryAddColumn("runs", "deleted_at TEXT");
 
+// Phase 1 (resume/retry). Token of the PROCESS that last owned this run's
+// pipeline (see run-lifecycle.ts INSTANCE_ID). Set when a run starts executing;
+// on startup, any running/pending run NOT owned by the current process belonged
+// to a dead process and is recovered to status 'interrupted'.
+tryAddColumn("runs", "owner_instance TEXT");
+
 export default db;

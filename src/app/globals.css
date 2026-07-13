@@ -288,6 +288,10 @@ select.input:focus {
   background: var(--surface-hover);
   color: var(--fg-faint);
 }
+.tag-interrupted {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
 
 /* ── Badges (small inline chips) ───────────────────────────────────────── */
 .badge {

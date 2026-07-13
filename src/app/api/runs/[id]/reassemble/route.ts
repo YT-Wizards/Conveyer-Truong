@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { ensureInit } from "@/lib/init";
 import { resumeRun, canResumeRun } from "@/lib/pipeline";
 import { resumeStudioPipeline, canResumeStudioRun, getRunMode } from "@/lib/studio-pipeline";
+import { isRunActive } from "@/lib/run-lifecycle";
 
 /**
  * Resume a failed / partial run.
@@ -16,6 +17,16 @@ import { resumeStudioPipeline, canResumeStudioRun, getRunMode } from "@/lib/stud
 export async function POST(_: Request, ctx: { params: Promise<{ id: string }> }) {
   ensureInit();
   const { id } = await ctx.params;
+
+  // Duplicate-Resume guard: if this run's pipeline is already executing in this
+  // process, refuse to start a second one (which would double-spend HeyGen/AI
+  // credits). The in-memory lock is authoritative — the pipeline runs in-process.
+  if (isRunActive(id)) {
+    return NextResponse.json(
+      { error: "This run is already generating — Resume is unavailable until it stops." },
+      { status: 409 }
+    );
+  }
 
   // Studio run → beats-based resume.
   if (getRunMode(id) === "studio") {
