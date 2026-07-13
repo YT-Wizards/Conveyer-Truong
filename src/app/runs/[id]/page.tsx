@@ -62,20 +62,22 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
   const stickBottom = useRef(true);
 
   useEffect(() => {
-    let alive = true;
-    let timer: ReturnType<typeof setInterval> | undefined;
+    let alive = true; // false once the component unmounts
+    let stop = false; // true once polling should end for good (run 404 = deleted)
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
     async function tick() {
-      // A deleted job 404s here — surface a clean "deleted" state and STOP polling
-      // (otherwise the interval would 404 this endpoint forever, and any child
-      // request like the <video> src / download would keep hitting a gone file).
       // Ask only for logs newer than what we already have. First tick after mount
       // (or a browser refresh) has lastSeenId=0 → full history; every tick after
       // that transfers just the delta. Identical for fresh / refresh / resume.
       const runResp = await fetch(`/api/runs/${id}?sinceId=${lastSeenId.current}`);
       if (!alive) return;
+      // A deleted job 404s here — surface a clean "deleted" state and STOP polling
+      // (otherwise we'd 404 this endpoint forever, and any child request like the
+      // <video> src / download would keep hitting a gone file).
       if (runResp.status === 404) {
         setNotFound(true);
-        if (timer) clearInterval(timer);
+        stop = true;
         return;
       }
       const [runR, assetsR, driveR] = await Promise.all([
@@ -88,20 +90,39 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
       setCanResume(!!runR.canResume);
       const fresh = Array.isArray(runR.logs) ? (runR.logs as LogEntry[]) : [];
       if (fresh.length) {
-        // The query already guarantees id > lastSeenId, so these are strictly new
-        // — append, never replace, so existing rows don't flicker and there are no
-        // duplicates. Advance the cursor to the last row we appended.
+        // The query guarantees id > lastSeenId, so these are strictly new. Advance
+        // the cursor here, at the END of a fully-completed poll — and because the
+        // next poll is only scheduled AFTER this one returns (see loop() below),
+        // no other request can read the cursor until it has advanced. Append,
+        // never replace, so existing rows don't flicker and there are no dupes.
         lastSeenId.current = fresh[fresh.length - 1].id ?? lastSeenId.current;
         setLogs((prev) => [...prev, ...fresh]);
       }
       setAssets(assetsR as AssetsResponse);
       setDrive(driveR as DriveStatus | null);
     }
-    tick();
-    timer = setInterval(tick, 2500);
+
+    // Self-scheduling loop instead of setInterval: the next poll is scheduled ONLY
+    // after the current one has completely finished (cursor advanced), so exactly
+    // one poll is ever in flight. A poll slower than the interval just delays the
+    // next tick — it never launches a second, overlapping request that could reuse
+    // a stale cursor and re-fetch the same id>sinceId batch (the Phase-2 dup race).
+    // tick() is wrapped so a transient fetch error doesn't kill the loop (a throw
+    // happens before the cursor advances, so the next tick simply retries — no gap).
+    async function loop() {
+      try {
+        await tick();
+      } catch {
+        // transient network/parse error — keep polling on the next tick
+      }
+      if (!alive || stop) return;
+      timer = setTimeout(loop, 2500);
+    }
+    loop();
+
     return () => {
       alive = false;
-      if (timer) clearInterval(timer);
+      if (timer) clearTimeout(timer);
     };
   }, [id]);
 
