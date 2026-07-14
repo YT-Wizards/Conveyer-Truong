@@ -74,7 +74,7 @@ export async function planAvatarBeats(
   try {
     // Shared resilience layer (gemini-models.ts): one call, now failing over to a
     // live model on a transient blip. On total failure the catch below defaults to split.
-    const { json: j } = await callGemini({ apiKey, model, body });
+    const { json: j } = await callGemini({ apiKey, model, body, timeoutMs: 45_000 });
     const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
     const arr: unknown = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text);
     if (Array.isArray(arr)) {

@@ -288,7 +288,7 @@ Rules:
 
   // Shared resilience layer (gemini-models.ts): a single call, now with automatic
   // failover to a live model on a transient blip. Throws if every live model fails.
-  const { json } = await callGemini({ apiKey, model, body });
+  const { json } = await callGemini({ apiKey, model, body, timeoutMs: 30_000 });
   const text =
     json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
   if (!text) return [];

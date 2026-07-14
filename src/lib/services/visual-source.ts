@@ -1297,6 +1297,7 @@ async function scoreAndPick(
       model,
       body,
       maxAttempts: 3,
+      timeoutMs: 30_000, // bound the per-beat vision call: no timeout = a slow/overloaded Gemini hangs the run forever (fails open below)
       backoffMs: (n) => 1500 * n,
       validate: (json, usedModel) => {
         // Cost Monitoring — vision scoring; image tokens are inside promptTokenCount.
@@ -1482,7 +1483,7 @@ async function detectTextRegion(runId: string, framePath: string): Promise<"lowe
     });
     // Shared resilience layer (gemini-models.ts): one attempt + one immediate failover to a live
     // model (no backoff — this is a per-frame best-effort gate). Fails open to "none" below.
-    const { json: j, model: usedModel } = await callGemini({ apiKey, model, body, maxAttempts: 2, backoffMs: () => 0 });
+    const { json: j, model: usedModel } = await callGemini({ apiKey, model, body, maxAttempts: 2, backoffMs: () => 0, timeoutMs: 30_000 });
     // Cost Monitoring — crop-recovery text-region localization is a vision call.
     recordGemini(runId, "geminiVision", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, usedModel);
     const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
@@ -2299,7 +2300,12 @@ async function scoreLocalImage(
     });
     // Shared resilience layer (gemini-models.ts): one attempt + one immediate failover to a live
     // model (no backoff — this is the per-frame heavy path). Fails open to score 100 below.
-    const { json: j, model: usedModel } = await callGemini({ apiKey, model, body, maxAttempts: 2, backoffMs: () => 0 });
+    // timeoutMs is REQUIRED: without it callGemini does a plain fetch with NO abort, so an
+    // overloaded/slow Gemini (503 storms) hangs this call FOREVER and freezes the whole run at
+    // frame-scoring with no error (the plan/rerank paths already pass a timeout; this heaviest,
+    // highest-volume vision path did not). 30s/attempt → on a hang it aborts, fails over, then
+    // fails open (accept) instead of dead-locking the pipeline.
+    const { json: j, model: usedModel } = await callGemini({ apiKey, model, body, maxAttempts: 2, backoffMs: () => 0, timeoutMs: 30_000 });
     // Cost Monitoring — per-frame / AI-gate vision scoring (the heaviest vision path).
     recordGemini(runId, "geminiVision", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, usedModel);
     const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";

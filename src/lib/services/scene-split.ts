@@ -198,6 +198,7 @@ async function splitWithGemini(systemPrompt: string, script: string): Promise<st
     body,
     maxAttempts: 5,
     backoffMs: (n) => 1000 * Math.pow(2, n - 1), // 1s, 2s, 4s, 8s
+    timeoutMs: 45_000, // no timeout = an overloaded Gemini hangs scene-split forever
   });
   const cand = json.candidates?.[0];
   const text = cand?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
@@ -417,7 +418,7 @@ async function variateVisuals(
   // Shared resilience layer (gemini-models.ts): 3 attempts with the original 4s/8s
   // backoff — even paid Gemini tiers hit brief 429/503 blips under the dedupe burst —
   // now failing over across live models. Throws once the budget/live models are spent.
-  const { json } = await callGemini({ apiKey, model, body, maxAttempts: 3 });
+  const { json } = await callGemini({ apiKey, model, body, maxAttempts: 3, timeoutMs: 45_000 });
   const text = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
   let parsed: unknown;
   try {
