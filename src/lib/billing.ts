@@ -31,7 +31,7 @@ export interface CostProviderMeta {
  */
 export const COST_PROVIDERS: CostProviderMeta[] = [
   { id: "elevenlabs", label: "ElevenLabs", apiKeySetting: "ELEVENLABS_API_KEY", billingType: "subscription" },
-  { id: "heygen", label: "HeyGen", apiKeySetting: "HEYGEN_API_KEY", billingType: "subscription" },
+  { id: "heygen", label: "HeyGen", apiKeySetting: "HEYGEN_API_KEY", billingType: "payg" },
   { id: "gemini", label: "Google Gemini", apiKeySetting: "GOOGLE_API_KEY", billingType: "payg" },
   { id: "kie", label: "kie.ai", apiKeySetting: "KIE_API_KEY", billingType: "payg" },
   { id: "69labs", label: "69labs", apiKeySetting: "LABS69_API_KEY", billingType: "payg" },
@@ -155,19 +155,24 @@ export function providerBase(rawProvider: string): string {
  * Classify a RAW ledger provider string (as stored in run_costs.provider — e.g.
  * "elevenlabs", "heygen", "gemini:gemini-2.5-flash", "kie:veo", "kie:nano-banana",
  * "69labs") into its billing mode, by identity:
- *   - elevenlabs / heygen        → "subscription" ALWAYS (neither sells a real pay-as-you-go
- *                                   API; a plan — Free included — is the only way to bill).
+ *   - elevenlabs                 → "subscription" (sold only as a monthly plan; its
+ *                                   metered euro is amortized, not real per-call spend).
  *   - pexels / pixabay           → "free"
- *   - everything else (gemini/kie/69labs/minimax/groq/genaipro) → "payg"
+ *   - everything else (heygen/gemini/kie/69labs/minimax/groq/genaipro) → "payg"
+ *
+ * HeyGen moved to a real pay-as-you-go API (per-second USD wallet) in 2026, so it is now
+ * classified "payg" like the other metered providers: `recordHeygen()` already writes real
+ * EUR into run_costs.amount_eur (via priceHeygen), and as payg that euro flows into each run's
+ * marginal cost + the Variable total automatically — no billing-profile setup required. Only
+ * ElevenLabs remains "subscription".
  *
  * This is the SINGLE read-side rule that keeps the Cost page consistent: subscription
  * providers' `amount_eur` is never summed as money (only their usage feeds the quota view),
- * while payg providers' `amount_eur` is the honest metered spend. There is deliberately no
- * per-user override — subscription providers can't be toggled to payg.
+ * while payg providers' `amount_eur` is the honest metered spend.
  */
 export function providerBillingMode(rawProvider: string): BillingType {
   const base = providerBase(rawProvider);
-  if (base === "elevenlabs" || base === "heygen") return "subscription";
+  if (base === "elevenlabs") return "subscription";
   if (base === "pexels" || base === "pixabay") return "free";
   return "payg";
 }

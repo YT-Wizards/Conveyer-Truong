@@ -30,9 +30,10 @@ import {
  *   Total this month = Fixed subscription fees + Variable spend
  *   Variable spend   = Σ payg € (this month) + Σ subscription overage (this month)
  *
- * Subscription providers (ElevenLabs/HeyGen) never contribute an amortized per-unit € —
- * their `run_costs.amount_eur` is ignored on read (only their usage feeds the quota view);
- * their cost is the flat monthly plan fee (+ overage). Every per-run number is the run's
+ * The subscription provider (ElevenLabs) never contributes an amortized per-unit € —
+ * its `run_costs.amount_eur` is ignored on read (only its usage feeds the quota view);
+ * its cost is the flat monthly plan fee (+ overage). HeyGen is now pay-as-you-go, so its
+ * metered € is counted like any other payg provider. Every per-run number is the run's
  * MARGINAL (added) cost = its pay-as-you-go € only. `providerBillingMode()` is the single
  * classifier that decides payg-vs-subscription everywhere below.
  */
@@ -131,7 +132,11 @@ export async function GET() {
     pct: number;
     overageEur: number;
   }
-  const subscriptions: SubEntry[] = (["elevenlabs", "heygen"] as SubProviderId[])
+  // HeyGen is now a pay-as-you-go provider (its metered € flows into marginal/Variable via
+  // providerBillingMode), so it no longer renders a subscription card here — only ElevenLabs
+  // remains a subscription. A leftover BILLING_PROFILES.heygen entry is harmless: it's simply
+  // ignored (never summed as a fixed fee, so no double-count with the new payg spend).
+  const subscriptions: SubEntry[] = (["elevenlabs"] as SubProviderId[])
     .filter((id) => providers.find((p) => p.id === id)?.active)
     .map((id): SubEntry => {
       const prof = profiles[id];

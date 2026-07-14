@@ -154,10 +154,11 @@ describe("billingPeriod — one configurable clock", () => {
 });
 
 describe("providerBillingMode — the single read-side classifier", () => {
-  it("ElevenLabs / HeyGen are ALWAYS subscription (no payg toggle)", () => {
+  it("ElevenLabs is subscription; HeyGen is now pay-as-you-go", () => {
     expect(providerBillingMode("elevenlabs")).toBe("subscription");
-    expect(providerBillingMode("heygen")).toBe("subscription");
-    expect(providerBillingMode("HeyGen")).toBe("subscription"); // case-insensitive
+    // HeyGen moved to a real pay-as-you-go API (2026) — its metered € now counts as Variable.
+    expect(providerBillingMode("heygen")).toBe("payg");
+    expect(providerBillingMode("HeyGen")).toBe("payg"); // case-insensitive
   });
   it("metered providers → payg (raw strings may carry a ':model' suffix)", () => {
     expect(providerBillingMode("gemini:gemini-3.5-flash")).toBe("payg");
@@ -179,21 +180,21 @@ describe("monthly reconciliation — Total = Fixed + Variable, subs excluded fro
     const monthRows = [
       { provider: "gemini:gemini-3.5-flash", amountEur: 0.71 },
       { provider: "kie:nano-banana", amountEur: 0.5 },
+      { provider: "heygen", amountEur: 0.61 }, // payg now — DOES count in Variable
       { provider: "elevenlabs", amountEur: 1.23 }, // subscription — must NOT count
-      { provider: "heygen", amountEur: 0.61 }, // subscription — must NOT count
     ];
     const variablePayg = monthRows
       .filter((r) => providerBillingMode(r.provider) === "payg")
       .reduce((s, r) => s + r.amountEur, 0);
-    expect(variablePayg).toBeCloseTo(1.21, 6); // only gemini + kie
+    expect(variablePayg).toBeCloseTo(1.82, 6); // gemini + kie + heygen
 
     const fixedMonthly = 20.24; // e.g. ElevenLabs Creator €/mo
     const overage = 0; // within quota
     const variable = variablePayg + overage;
     const total = fixedMonthly + variable;
     expect(total).toBeCloseTo(fixedMonthly + variablePayg, 6); // identity holds
-    // Subscriptions' metered euros (1.23 + 0.61) appear nowhere in the total.
-    expect(total).toBeCloseTo(21.45, 6);
+    // Only ElevenLabs' metered euro (1.23) is excluded; HeyGen's real spend is now in the total.
+    expect(total).toBeCloseTo(22.06, 6);
   });
 });
 
