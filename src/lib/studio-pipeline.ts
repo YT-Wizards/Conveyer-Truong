@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import db from "./db";
 import { log } from "./logger";
 import { getSetting } from "./settings";
-import { resolveFfmpeg, resolveFfprobe } from "./ffmpeg-bin";
+import { resolveFfmpeg, resolveFfprobe, assertFfmpegAvailable } from "./ffmpeg-bin";
 import { getRunDir } from "./run-paths";
 import { pLimit } from "./plimit";
 import { checkCancelled, clearCancelled, CancelledError } from "./cancellation";
@@ -118,6 +118,11 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
     );
 
     if (!script.trim()) throw new Error("Script is empty — paste a script on the New Video page.");
+
+    // Preflight: ffmpeg must be usable BEFORE we spend on voiceover / HeyGen. Fails
+    // fast with an actionable message instead of a cryptic mid-run "rc=null" crash
+    // after credits are already burned. (No-op cost: a single `ffmpeg -version`.)
+    assertFfmpegAvailable();
 
     // 1. ElevenLabs voiceover (+ word timings).
     const voiceRow = getVoiceSnapStmt.get(runId) as { preset_voice_id: string | null; voice_speed: number | null } | undefined;

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { getSetting } from "./settings";
 import { DATA_DIR } from "./run-paths";
 
@@ -55,16 +56,55 @@ function findInDirs(exe: string): string | null {
 /** ffmpeg binary path/command for spawn(): FFMPEG_PATH → bundled ./bin → system PATH. */
 export function resolveFfmpeg(): string {
   const explicit = getSetting("FFMPEG_PATH");
-  if (explicit) return explicit;
+  // VALIDATE the explicit path — don't trust it blindly. A stale FFMPEG_PATH (the
+  // binary moved/renamed/deleted, or a typo) would otherwise be spawned as-is →
+  // ENOENT → the recurring "ffmpeg failed (rc=null)" crash. If it no longer exists,
+  // fall through to auto-detection so a dead override self-heals instead of crashing.
+  if (explicit && fs.existsSync(explicit)) return explicit;
   return findInDirs(FFMPEG_EXE) ?? "ffmpeg";
 }
 
 /**
- * ffprobe path/command. When FFMPEG_PATH is set, ffprobe is taken from beside it
- * (same bin folder); otherwise mirrors the bundled-bin → system-PATH chain.
+ * ffprobe path/command. When FFMPEG_PATH is set (and exists), ffprobe is taken from
+ * beside it (same bin folder); otherwise mirrors the bundled-bin → system-PATH chain.
  */
 export function resolveFfprobe(): string {
   const explicit = getSetting("FFMPEG_PATH");
-  if (explicit) return explicit.replace(/ffmpeg(\.exe)?$/i, "ffprobe$1");
+  if (explicit && fs.existsSync(explicit)) return explicit.replace(/ffmpeg(\.exe)?$/i, "ffprobe$1");
   return findInDirs(FFPROBE_EXE) ?? "ffprobe";
+}
+
+/**
+ * Actionable message for the #1 recurring client crash — ffmpeg can't be launched
+ * (surfaces as "ffmpeg failed (rc=null)"). Tells the operator exactly how to fix it
+ * per-platform instead of leaving a cryptic error.
+ */
+export function ffmpegNotFoundMessage(): string {
+  return (
+    "FFmpeg was not found or could not be run — the app can't render audio/video without it. " +
+    (isWin
+      ? "Fix (Windows): download FFmpeg from https://www.gyan.dev/ffmpeg/builds/ (\"ffmpeg-release-full\"), unzip it " +
+        "(e.g. to C:\\ffmpeg), then in Settings → full settings set FFMPEG_PATH = C:\\ffmpeg\\bin\\ffmpeg.exe and Save. " +
+        "(Or just copy ffmpeg's 'bin' folder into the app folder — it's found automatically.)"
+      : "Fix (Mac): open Terminal, run 'brew install ffmpeg', then fully close and relaunch the app.") +
+    " If FFMPEG_PATH is already set, it likely points to a moved/deleted file — clear that field and Save (the app will auto-detect), or correct the path."
+  );
+}
+
+/**
+ * Preflight: verify ffmpeg actually LAUNCHES before the pipeline spends money
+ * (voiceover, HeyGen). Throws {@link ffmpegNotFoundMessage} on failure so a run
+ * without a usable ffmpeg fails FAST and CLEARLY, instead of burning credits and
+ * then crashing at the first render with a cryptic "rc=null".
+ */
+export function assertFfmpegAvailable(): void {
+  const bin = resolveFfmpeg();
+  let ok = false;
+  try {
+    const r = spawnSync(bin, ["-version"], { stdio: "pipe", timeout: 10_000 });
+    ok = r.status === 0; // null (spawn ENOENT) or non-zero → not usable
+  } catch {
+    ok = false;
+  }
+  if (!ok) throw new Error(ffmpegNotFoundMessage());
 }
