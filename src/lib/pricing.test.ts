@@ -63,9 +63,9 @@ describe("priceHeygen", () => {
     expect(priceHeygen(60).amountEur).toBeCloseTo(1.9, 6);
     expect(priceHeygen(30).amountEur).toBeCloseTo(0.95, 6);
   });
-  it("falls back to 1.90/min when the configured rate is non-numeric (the corrected default)", () => {
+  it("falls back to 3.00/min (Avatar IV default) when the configured rate is non-numeric", () => {
     setRates({ COST_HEYGEN_TIER: "Custom", COST_HEYGEN_USD_PER_MIN: "oops" });
-    expect(priceHeygen(60).amountEur).toBeCloseTo(1.9, 6);
+    expect(priceHeygen(60).amountEur).toBeCloseTo(3.0, 6);
   });
   it("uses the Creator tier table (1.90/min)", () => {
     setRates({ COST_HEYGEN_TIER: "Creator" });

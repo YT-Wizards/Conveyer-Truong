@@ -490,7 +490,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   // HeyGen default = $1.90/min — the Creator-tier list price (matches the tier
   // table in pricing.ts). The old $1.50 under-stated avatar cost. Only applies on
   // avatar beats; overridable per plan in Advanced settings.
-  COST_HEYGEN_USD_PER_MIN: "1.90",
+  COST_HEYGEN_USD_PER_MIN: "3.00",
   // 69labs / Grok — default 0 until the operator sets their account rate.
   COST_LABS69_USD_PER_VIDEO: "0",
   COST_MAGNIFIC_IMAGE_USD: "0",
@@ -516,6 +516,7 @@ export function seedDefaults() {
   migrateStaleSceneSplitModel();
   migrateSceneSplitModelTo35();
   migrateRetiredGeminiModels();
+  migrateHeygenAvatarIvRate();
   enableYoutubeDefaultOnce();
 }
 
@@ -603,6 +604,24 @@ function migrateSceneSplitModelTo35() {
     upsertStmt.run("SCENE_SPLIT_MODEL", "gemini-3.5-flash");
   }
   upsertStmt.run("_migration_scene_split_model_v2", "1");
+}
+
+/**
+ * One-time: bump the HeyGen manual-rate default from the old $1.90/min to the
+ * Avatar IV rate ($3.00/min), which is what the pipeline actually renders at
+ * (use_avatar_iv). Only touches installs still on the exact OLD seeded default
+ * ("1.90") — any value the operator configured themselves is left untouched, so
+ * the custom-override mechanism is fully preserved. Fresh installs seed "3.00"
+ * directly (DEFAULTS), so this only migrates pre-existing DBs. Idempotent via flag.
+ */
+function migrateHeygenAvatarIvRate() {
+  const flag = getStmt.get("_migration_heygen_avatar_iv_rate") as { value: string } | undefined;
+  if (flag?.value === "1") return;
+  const row = getStmt.get("COST_HEYGEN_USD_PER_MIN") as { value: string } | undefined;
+  if (row && row.value.trim() === "1.90") {
+    upsertStmt.run("COST_HEYGEN_USD_PER_MIN", "3.00");
+  }
+  upsertStmt.run("_migration_heygen_avatar_iv_rate", "1");
 }
 
 /**

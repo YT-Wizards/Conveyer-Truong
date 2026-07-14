@@ -64,10 +64,10 @@ function elevenlabsRatePer1k(): number {
   return num("COST_ELEVENLABS_USD_PER_1K_CHARS", 0.22);
 }
 
-// HeyGen: ~1 credit = 1 minute, but credits-per-minute and price vary by plan and
-// avatar engine. Approximate list-price figures. Default tier is "Custom", whose
-// manual rate defaults to $1.50/min — a typical Creator-tier estimate (only used
-// on avatar beats); the operator confirms/overrides in their dashboard.
+// HeyGen: price varies by plan and avatar engine. Approximate list-price figures.
+// Default tier is "Custom", whose manual rate defaults to $3.00/min — the Avatar IV
+// (use_avatar_iv) rate our pipeline actually renders at. The operator can override
+// the rate (COST_HEYGEN_USD_PER_MIN) or pick a named tier in their dashboard.
 const HEYGEN_TIER_USD_PER_MIN: Record<string, number> = {
   Free: 0,
   Creator: 1.9,
@@ -77,7 +77,9 @@ const HEYGEN_TIER_USD_PER_MIN: Record<string, number> = {
 function heygenRatePerMin(): number {
   const tier = getSetting("COST_HEYGEN_TIER").trim();
   if (tier && tier !== "Custom" && tier in HEYGEN_TIER_USD_PER_MIN) return HEYGEN_TIER_USD_PER_MIN[tier];
-  return num("COST_HEYGEN_USD_PER_MIN", 1.9);
+  // Fallback default = Avatar IV ($3.00/min). Only used when the rate setting is
+  // missing/blank/non-numeric; a configured value always wins (custom override).
+  return num("COST_HEYGEN_USD_PER_MIN", 3.0);
 }
 
 /** ElevenLabs TTS — billed per character of synthesized text. */
