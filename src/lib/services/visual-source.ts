@@ -421,6 +421,12 @@ interface RunOptions {
 function runAsync(file: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
   const { encoding, timeout, maxBuffer = 1024 * 1024, killSignal = "SIGTERM", stdio, cwd } = opts;
   const empty = (): string | Buffer => (encoding ? "" : Buffer.alloc(0));
+  // DIAGNOSTIC (opt-in, YT_DIAG=1) — proves whether the child's "close" ever fires and
+  // whether "exit" precedes it. Writes to stderr so it lands in the PM2 terminal log (the
+  // incident's source of truth). Behavior is UNCHANGED: settle stays on "close"/"error".
+  const DIAG = process.env.YT_DIAG === "1";
+  const t0 = Date.now();
+  const ms = () => Date.now() - t0;
   return new Promise<RunResult>((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
@@ -429,6 +435,9 @@ function runAsync(file: string, args: string[], opts: RunOptions = {}): Promise<
       resolve({ status: null, signal: null, stdout: empty(), stderr: empty(), error: err as Error });
       return;
     }
+    const pid = child.pid ?? -1;
+    let exitAt = -1;
+    if (DIAG) console.error(`[runAsync/diag] pid=${pid} spawn ${file.split(/[\\/]/).pop()} args=${args.slice(0, 3).join(" ")}… t=${ms()}ms`);
 
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
@@ -453,6 +462,7 @@ function runAsync(file: string, args: string[], opts: RunOptions = {}): Promise<
       if (escalating) return;
       escalating = true;
       killTimer = setTimeout(() => {
+        if (DIAG) console.error(`[runAsync/diag] pid=${pid} SIGKILL — no "close" ${KILL_GRACE_MS}ms after ${killSignal}; exit=${exitAt < 0 ? "not-yet" : `${exitAt - t0}ms`}`);
         try { child.kill("SIGKILL"); } catch {}
       }, KILL_GRACE_MS);
     };
@@ -494,12 +504,27 @@ function runAsync(file: string, args: string[], opts: RunOptions = {}): Promise<
     if (timeout && timeout > 0) {
       timer = setTimeout(() => {
         timedOut = true;
+        if (DIAG) console.error(`[runAsync/diag] pid=${pid} TIMEOUT after ${ms()}ms → ${killSignal}`);
         terminate();
       }, timeout);
     }
 
-    child.on("error", (err) => finish(null, null, err));
-    child.on("close", (code, signal) => finish(code, signal));
+    // DIAGNOSTIC ONLY — does NOT settle the promise. If the process itself terminates while
+    // "close" (stdio EOF) is still pending — e.g. an ffmpeg grandchild spawned by yt-dlp for the
+    // merge step keeps the inherited stdout/stderr pipes open — this fires but "close" does not,
+    // which is exactly the slot-leak hypothesis. Enable with YT_DIAG=1.
+    child.on("exit", (code, signal) => {
+      exitAt = Date.now();
+      if (DIAG) console.error(`[runAsync/diag] pid=${pid} EXIT code=${code} signal=${signal} after ${exitAt - t0}ms (awaiting "close"…)`);
+    });
+    child.on("error", (err) => {
+      if (DIAG) console.error(`[runAsync/diag] pid=${pid} ERROR ${(err as Error).message} after ${ms()}ms`);
+      finish(null, null, err);
+    });
+    child.on("close", (code, signal) => {
+      if (DIAG) console.error(`[runAsync/diag] pid=${pid} CLOSE code=${code} signal=${signal} after ${ms()}ms (exit→close ${exitAt < 0 ? "n/a" : `${Date.now() - exitAt}ms`})`);
+      finish(code, signal);
+    });
   });
 }
 
