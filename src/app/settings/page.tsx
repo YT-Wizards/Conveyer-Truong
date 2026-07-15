@@ -107,7 +107,19 @@ export default function ParametresPage() {
               "Add several keys to raise the rate-limit ceiling — the app rotates between them automatically and waits out rate limits."
             )}
           />
-          <SettingsField label={tr("Google Gemini — clé API (requêtes visuelles)", "Google Gemini — API key (visual queries)")} settingKey="GOOGLE_API_KEY" val={val} set={set} />
+          {/* Gemini key + its inline field-warning wrapped in one grid cell so the warning
+              stays attached to this field (not wrapped under the Pexels column). */}
+          <div>
+            <SettingsField label={tr("Google Gemini — clé API (requêtes visuelles)", "Google Gemini — API key (visual queries)")} settingKey="GOOGLE_API_KEY" val={val} set={set} />
+            {/* Compact inline field-warning — billing is the #1 cause of silent generation
+                failures. Line 1: warning-colored + bold; line 2: softer secondary text. */}
+            <div style={{ marginTop: 6, fontSize: 12, lineHeight: 1.45 }}>
+              <div style={{ fontWeight: 600, color: "var(--warning)" }}>
+                ⚠ {tr("La facturation doit être activée pour cette clé API Gemini.", "Billing must be enabled for this Gemini API key.")}
+              </div>
+              <div className="muted">{tr("Sans facturation API, la génération IA échouera.", "Without API billing, AI generation will fail.")}</div>
+            </div>
+          </div>
         </div>
 
         <AdvancedSection title={tr("Avancé (optionnel)", "Advanced (optional)")}>
