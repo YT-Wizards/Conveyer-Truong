@@ -57,7 +57,13 @@ interface TimestampsResponse {
 function modelCharLimit(model: string): number {
   if (/flash|turbo/i.test(model)) return 38000; // 40k cap, leave headroom
   if (/v3/i.test(model)) return 2800; // 3k cap
-  return 9500; // multilingual_v2: 10k cap
+  // multilingual_v2 cap is 10k, but a ~10k chunk is ~10 min of audio and often takes
+  // LONGER than the request timeout to synthesize+download on a normal connection. When
+  // we hit the timeout we abort + retry — but ElevenLabs has already generated the audio
+  // and BILLED it, so every timed-out attempt burns credits for a voiceover we throw away
+  // (up to 4x per chunk). Keep chunks small so each finishes well inside the timeout →
+  // no aborts, no wasted credits, no crash. More chunks, but each is reliable.
+  return 3000;
 }
 
 /** Split text into chunks under `limit` chars, never breaking a sentence. */
@@ -268,7 +274,11 @@ export function isTransientElevenLabsError(message: string): boolean {
   return /timeout|aborted|fetch failed|network|ECONNRESET|ETIMEDOUT|terminated/i.test(message);
 }
 
-const ELEVENLABS_TIMEOUT_MS = 120_000; // voiceover synthesis is slower than a text call
+// Generous per-attempt timeout: voiceover synthesis is slower than a text call, and we'd
+// rather WAIT for a slow-but-successful chunk (and use the audio we paid for) than abort at
+// 120s — an abort re-bills the same generation on retry (ElevenLabs charges on synthesis,
+// not on our receipt). Paired with the smaller chunk size above, timeouts become rare.
+const ELEVENLABS_TIMEOUT_MS = 180_000;
 
 /** ONE /with-timestamps request, bounded by the global limiter + a hard timeout.
  *  Throws `ElevenLabs <status>: <body>` on a non-OK response. Runs the whole
