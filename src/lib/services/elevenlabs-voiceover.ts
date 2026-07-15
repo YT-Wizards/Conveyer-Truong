@@ -57,13 +57,7 @@ interface TimestampsResponse {
 function modelCharLimit(model: string): number {
   if (/flash|turbo/i.test(model)) return 38000; // 40k cap, leave headroom
   if (/v3/i.test(model)) return 2800; // 3k cap
-  // multilingual_v2 cap is 10k, but a ~10k chunk is ~10 min of audio and often takes
-  // LONGER than the request timeout to synthesize+download on a normal connection. When
-  // we hit the timeout we abort + retry — but ElevenLabs has already generated the audio
-  // and BILLED it, so every timed-out attempt burns credits for a voiceover we throw away
-  // (up to 4x per chunk). Keep chunks small so each finishes well inside the timeout →
-  // no aborts, no wasted credits, no crash. More chunks, but each is reliable.
-  return 3000;
+  return 9500; // multilingual_v2: 10k cap
 }
 
 /** Split text into chunks under `limit` chars, never breaking a sentence. */
@@ -265,20 +259,29 @@ let elevenlabsSubmitted = 0;
 /** Only log queue waits above this — sub-100ms scheduling jitter isn't worth a line. */
 const ELEVENLABS_QUEUE_LOG_MS = 100;
 
-/** A 429 (concurrency cap) or any 5xx, plus timeouts / network drops, are worth a
- *  retry; other 4xx (bad key/voice/request, real quota-exhausted) are permanent. */
+/** A 429 (concurrency cap) or any 5xx, plus genuine network drops, are worth a retry;
+ *  other 4xx (bad key/voice/request, real quota-exhausted) are permanent.
+ *
+ *  NOTE: our OWN abort-timeout ("ElevenLabs timeout after Ns") is deliberately NOT retried.
+ *  A timeout at our (very generous) ceiling means the generation almost certainly COMPLETED
+ *  on ElevenLabs' side — and was BILLED — so re-sending the same chunk just re-charges the
+ *  same audio (that was the "it eats my credits when it fails" bug). Fail cleanly instead.
+ *  A genuine network timeout surfaces as ETIMEDOUT and DOES retry (it never reached synthesis,
+ *  so no charge). */
 export function isTransientElevenLabsError(message: string): boolean {
   const status = Number(message.match(/ElevenLabs (\d{3})/)?.[1] ?? 0);
   if (status === 429 || (status >= 500 && status <= 599)) return true;
   if (status >= 400 && status < 500) return false;
-  return /timeout|aborted|fetch failed|network|ECONNRESET|ETIMEDOUT|terminated/i.test(message);
+  return /fetch failed|network|ECONNRESET|ETIMEDOUT|terminated/i.test(message);
 }
 
-// Generous per-attempt timeout: voiceover synthesis is slower than a text call, and we'd
-// rather WAIT for a slow-but-successful chunk (and use the audio we paid for) than abort at
-// 120s — an abort re-bills the same generation on retry (ElevenLabs charges on synthesis,
-// not on our receipt). Paired with the smaller chunk size above, timeouts become rare.
-const ELEVENLABS_TIMEOUT_MS = 180_000;
+// Very generous per-attempt timeout — effectively "wait until ElevenLabs returns the audio".
+// ElevenLabs BILLS on synthesis, not on our receipt, so aborting a STILL-RUNNING generation
+// and retrying re-bills the SAME (unused) audio — the client's "it eats my credits when it
+// fails". A big multilingual_v2 chunk (~10 min of audio) can take minutes to synthesize +
+// download on a slow connection; we wait it out and USE what we paid for. Not infinite: the
+// ceiling still exists so a genuinely dead connection can't hang the run forever.
+const ELEVENLABS_TIMEOUT_MS = 600_000;
 
 /** ONE /with-timestamps request, bounded by the global limiter + a hard timeout.
  *  Throws `ElevenLabs <status>: <body>` on a non-OK response. Runs the whole

@@ -38,10 +38,13 @@ describe("isTransientElevenLabsError", () => {
     expect(isTransientElevenLabsError("ElevenLabs 400: bad request")).toBe(false);
     expect(isTransientElevenLabsError("ElevenLabs 422: quota_exceeded")).toBe(false);
   });
-  it("treats timeouts and network drops as transient", () => {
-    expect(isTransientElevenLabsError("ElevenLabs timeout after 120s")).toBe(true);
+  it("does NOT retry our own abort-timeout — re-sending would re-bill an already-generated chunk", () => {
+    expect(isTransientElevenLabsError("ElevenLabs timeout after 600s")).toBe(false);
+  });
+  it("treats genuine network drops as transient", () => {
     expect(isTransientElevenLabsError("fetch failed")).toBe(true);
     expect(isTransientElevenLabsError("ECONNRESET")).toBe(true);
+    expect(isTransientElevenLabsError("ETIMEDOUT")).toBe(true);
   });
   it("treats an unrecognized error as permanent (fail fast)", () => {
     expect(isTransientElevenLabsError("Unexpected end of JSON input")).toBe(false);
