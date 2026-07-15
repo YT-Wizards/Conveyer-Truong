@@ -2078,6 +2078,11 @@ async function acquireReal(
     log(runId, "debug", `Beat ${beat.index}: dropped negation clause for stock search ("${rawText}" → "${denegated}")`, { stage: "visual" });
   }
   const threshold = Math.max(0, Math.min(100, Number(getSetting("REAL_MATCH_THRESHOLD") || "85")));
+  // Real Footage Media (REAL_MEDIA): "auto" (default) keeps BOTH photos+videos — byte-identical
+  // to today. "image" = photos only (skips every YouTube/video path + drops video hits from the
+  // pool), "video" = videos only. Values mirror ProviderHit.kind so the pool filter is a direct
+  // equality check. Surfaced on the Run page; a filtered-empty pool falls through to AI as usual.
+  const realMedia = (getSetting("REAL_MEDIA") || "auto").toLowerCase();
   // Diagnostics only — track the best candidate seen + the last query tried so the
   // exhaustion log can explain WHY the beat fell to AI. No effect on control flow.
   let bestSeen: { score: number; provider: string } | null = null;
@@ -2086,7 +2091,7 @@ async function acquireReal(
   // YouTube-first (entity beats, YT_ROUTING=1): try real MOVING footage before
   // stock — YouTube's specificity beats stock for named places/people/events.
   // A miss falls through to the stock loop (no beat lost); reused as-is.
-  if (youtubeFirst) {
+  if (youtubeFirst && realMedia !== "image") {
     log(runId, "debug", `Beat ${beat.index}: entity → YouTube-first`, { stage: "visual" });
     const ytFirst = await youtubeScoredFallback(runId, beat, query, beatDurSec, outPath, usedIds, videoContext);
     if (ytFirst) return ytFirst;
@@ -2130,6 +2135,12 @@ async function acquireReal(
       pool = (await p).filter((h) => !usedIds.has(h.dedupeId));
     } else {
       pool = await gatherCandidates(runId, searchQuery, beatDurSec, usedIds);
+    }
+    // Real Footage Media filter — keep only the requested kind. "auto" (default) is a no-op, so
+    // the pool is untouched (identical to today). Applied at consumption, so the shared topic-pool
+    // cache stays full (all kinds) for other beats. An empty pool just continues to the next attempt.
+    if (realMedia === "image" || realMedia === "video") {
+      pool = pool.filter((h) => h.kind === realMedia);
     }
     if (pool.length === 0) continue;
 
@@ -2203,7 +2214,7 @@ async function acquireReal(
   // (youtubeFirst) already probed YouTube and is excluded here; contemporary beats
   // now get the stock → YouTube → AI fallback that YT_ROUTING=1 had removed. Legacy
   // (YT_ROUTING=0, youtubeFirst always false) keeps the end-fallback for all — unchanged.
-  if (!youtubeFirst) {
+  if (!youtubeFirst && realMedia !== "image") {
     const yt = await youtubeScoredFallback(runId, beat, query, beatDurSec, outPath, usedIds, videoContext);
     if (yt) return yt;
   }

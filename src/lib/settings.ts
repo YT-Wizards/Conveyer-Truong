@@ -111,6 +111,7 @@ export const SETTING_KEYS = [
   "VISUAL_MODE",               // ai | real | mix — default visual source for new videos (default mix)
   "FOOTAGE_SOURCES",           // CSV priority list: pexels,pixabay,openverse,wikimedia
   "REAL_MATCH_THRESHOLD",      // 0–100. >0 = Gemini scores how well each stock hit matches the query; hits below the bar are skipped (falls back to AI). 0 = off.
+  "REAL_MEDIA",                // image (photos only) | video (videos only) | auto (photos + video — DEFAULT). Filters real-footage candidates by media kind. Surfaced on the Run page.
   "AI_MATCH_THRESHOLD",        // 0–100. Early-exit bar for AI image regeneration. Empty = REAL_MATCH_THRESHOLD / 75. (AI typically scores 68–78, so a lower bar avoids wasted regens.)
   "VISION_MATCH_MODEL",        // Gemini model used to visually score footage candidates (vision). Default gemini-3.1-flash-lite (cheap/fast); empty = inherit SCENE_SPLIT_MODEL.
   "AI_REGEN_ATTEMPTS",         // 1–3. AI images are scored like real footage; below REAL_MATCH_THRESHOLD they regenerate up to this many tries (default 2). 1 = off.
@@ -398,6 +399,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   VISUAL_MODE: "mix",
   FOOTAGE_SOURCES: "youtube,pexels,pixabay,openverse,wikimedia,archive,web",
   REAL_MATCH_THRESHOLD: "85",
+  REAL_MEDIA: "auto",
   AI_MATCH_THRESHOLD: "75",
   VISION_MATCH_MODEL: "gemini-3.1-flash-lite",
   AI_REGEN_ATTEMPTS: "5",

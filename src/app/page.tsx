@@ -40,6 +40,11 @@ export default function CreerVideoPage() {
   const [secondsPerVisual, setSecondsPerVisual] = useState(4.5);
   const [avatarPercent, setAvatarPercent] = useState(15);
   const [sceneTransitions, setSceneTransitions] = useState(false);
+  // AI Media / Real Footage Media — global settings (KIE_AI_MEDIA / REAL_MEDIA) surfaced here
+  // contextually per visual mode. Seeded from /api/settings; a change persists back to the same
+  // key, so they stay the single source of truth (no per-run plumbing, pipeline unchanged).
+  const [aiMedia, setAiMedia] = useState("image");
+  const [realMedia, setRealMedia] = useState("auto");
   const [busy, setBusy] = useState(false);
   // Whether a saved draft already chose the avatar — so the avatars fetch below
   // doesn't auto-select the first one over the user's restored choice.
@@ -96,9 +101,24 @@ export default function CreerVideoPage() {
     // a hardcoded 4.5 and not a stale draft). The user can still override it per run.
     fetch("/api/settings")
       .then((r) => (r.ok ? r.json() : null))
-      .then((s) => { const n = Number(s?.SECONDS_PER_VISUAL); if (Number.isFinite(n) && n > 0) setSecondsPerVisual(n); })
+      .then((s) => {
+        const n = Number(s?.SECONDS_PER_VISUAL); if (Number.isFinite(n) && n > 0) setSecondsPerVisual(n);
+        // Seed the media dropdowns from the stored global settings (same keys as before).
+        if (s?.KIE_AI_MEDIA === "image" || s?.KIE_AI_MEDIA === "auto" || s?.KIE_AI_MEDIA === "video") setAiMedia(s.KIE_AI_MEDIA);
+        if (s?.REAL_MEDIA === "image" || s?.REAL_MEDIA === "auto" || s?.REAL_MEDIA === "video") setRealMedia(s.REAL_MEDIA);
+      })
       .catch(() => {});
   }, []);
+
+  // Persist a global media setting via the existing settings endpoint (the same one the
+  // settings page uses) — these dropdowns are a live editor of KIE_AI_MEDIA / REAL_MEDIA.
+  function persistSetting(key: "KIE_AI_MEDIA" | "REAL_MEDIA", value: string) {
+    fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ [key]: value }),
+    }).catch(() => {});
+  }
 
   function applyChannel(id: number | null) {
     setChannelId(id);
@@ -253,6 +273,36 @@ export default function CreerVideoPage() {
                 {seg("mix", tr("Mix", "Mix"), tr("Mélange réel + IA", "Blend real + AI"))}
               </div>
             </div>
+
+            {(visualMode === "ai" || visualMode === "mix") && (
+              <div>
+                <label className="label">{tr("Média IA", "AI media")}</label>
+                <select className="input" value={aiMedia}
+                  onChange={(e) => { setAiMedia(e.target.value); persistSetting("KIE_AI_MEDIA", e.target.value); }}>
+                  <option value="image">{tr("Images seulement (photos + zoom)", "Images only (photos + zoom)")}</option>
+                  <option value="auto">{tr("Auto (photos et vidéo)", "Auto (photos + video)")}</option>
+                  <option value="video">{tr("Vidéo seulement (+ réaliste, + cher)", "Video only (more realistic, pricier)")}</option>
+                </select>
+                <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
+                  {tr("S'applique au b-roll IA. Par défaut : images seulement (le moins cher).", "Applies to AI b-roll. Default: images only (cheapest).")}
+                </div>
+              </div>
+            )}
+
+            {(visualMode === "real" || visualMode === "mix") && (
+              <div>
+                <label className="label">{tr("Média footage réel", "Real footage media")}</label>
+                <select className="input" value={realMedia}
+                  onChange={(e) => { setRealMedia(e.target.value); persistSetting("REAL_MEDIA", e.target.value); }}>
+                  <option value="image">{tr("Photos seulement", "Photos only")}</option>
+                  <option value="auto">{tr("Photos + vidéos", "Photos + videos")}</option>
+                  <option value="video">{tr("Vidéos seulement", "Videos only")}</option>
+                </select>
+                <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
+                  {tr("Types de footage réel autorisés. Par défaut : photos + vidéos.", "Which real assets may be used. Default: photos + videos.")}
+                </div>
+              </div>
+            )}
 
             {visualMode === "mix" && (
               <div>

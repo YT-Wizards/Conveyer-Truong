@@ -111,20 +111,7 @@ export default function ParametresPage() {
         </div>
 
         <AdvancedSection title={tr("Avancé (optionnel)", "Advanced (optional)")}>
-          <div>
-            <label className="label">{tr("Média IA", "AI media")}</label>
-            <select className="input" value={val("KIE_AI_MEDIA") || "image"} onChange={(e) => set("KIE_AI_MEDIA", e.target.value)}>
-              <option value="image">{tr("Images seulement (photos + zoom)", "Images only (photos + zoom)")}</option>
-              <option value="auto">{tr("Auto (photos et vidéo)", "Auto (photos + video)")}</option>
-              <option value="video">{tr("Vidéo seulement (+ réaliste, + cher)", "Video only (more realistic, pricier)")}</option>
-            </select>
-            <div className="faint" style={{ fontSize: 12, marginTop: 5 }}>
-              {tr(
-                "S'applique au fournisseur IA choisi (kie.ai, 69labs ou Magnific). Par défaut : images seulement (le moins cher). Auto = mélange photos + vidéo selon le plan. Vidéo = tout en vidéo (le plus cher).",
-                "Applies to the chosen AI provider (kie.ai, 69labs or Magnific). Default: images only (cheapest). Auto = mix of photos + video per shot. Video = all video (priciest)."
-              )}
-            </div>
-          </div>
+          {/* AI media (KIE_AI_MEDIA) moved to the Run page, shown contextually per visual mode. */}
           <SettingsField label={tr("Secondes par visuel (durée d'un plan par défaut)", "Seconds per visual (default beat length)")} settingKey="SECONDS_PER_VISUAL" val={val} set={set} placeholder="4.5" />
           <SettingsField label={tr("Style images IA par défaut", "Default AI image style")} settingKey="AI_IMAGE_STYLE" val={val} set={set} />
           <SettingsField label={tr("Pixabay — clé API (optionnel)", "Pixabay — API key (optional)")} settingKey="PIXABAY_API_KEY" val={val} set={set} />
