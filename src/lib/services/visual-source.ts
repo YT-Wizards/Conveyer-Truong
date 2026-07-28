@@ -348,10 +348,15 @@ async function archiveSearch(query: string): Promise<ProviderHit[]> {
  * still-image pool — each scored by the same vision pass. Free tier is 100
  * queries/day, then paid; returns [] when not configured.
  */
+// Auth failures (bad key / API not enabled) never heal mid-run: after the first
+// 401/403 stop calling CSE for this process instead of paying the round-trip
+// (and a WARN line) on every single beat.
+let cseAuthFailed = false;
+
 async function googleCseSearch(query: string): Promise<ProviderHit[]> {
   const key = getSetting("GOOGLE_CSE_KEY");
   const cx = getSetting("GOOGLE_CSE_CX");
-  if (!key || !cx) return [];
+  if (!key || !cx || cseAuthFailed) return [];
   const url = new URL("https://www.googleapis.com/customsearch/v1");
   url.searchParams.set("key", key);
   url.searchParams.set("cx", cx);
@@ -361,7 +366,13 @@ async function googleCseSearch(query: string): Promise<ProviderHit[]> {
   url.searchParams.set("safe", "active");
   url.searchParams.set("imgSize", "large");
   const resp = await fetch(url, { headers: { "User-Agent": UA } });
-  if (!resp.ok) throw new Error(`Google CSE ${resp.status}`);
+  if (!resp.ok) {
+    if (resp.status === 401 || resp.status === 403) {
+      cseAuthFailed = true;
+      throw new Error(`Google CSE ${resp.status} — auth/config problem, disabling the "web" source for this session`);
+    }
+    throw new Error(`Google CSE ${resp.status}`);
+  }
   const data = (await resp.json()) as {
     items?: { link?: string; mime?: string; image?: { thumbnailLink?: string; contextLink?: string } }[];
   };
@@ -949,6 +960,21 @@ const GENERIC_DESCRIPTORS = new Set(
    "box shelf beautiful stunning cinematic realistic detailed").split(/\s+/)
 );
 
+// Non-visual function words: never part of a named entity and safe to drop when
+// broadening. Keyword-fallback queries (Gemini planner down) are raw script
+// fragments full of these — without this list the whole fragment counted as one
+// long "entity" and every retry produced the identical query (a no-op).
+const BROADEN_STOPWORDS = new Set(
+  ("a an the this that these those it its his her their our your my itself themselves himself herself " +
+   "and or but nor so yet of in on at by for with from into onto over under about around near between " +
+   "is are was were be been being am do does did done has have had can could will would shall should may might must " +
+   "say says said saying tell tells told mean means meant go goes going gone come comes came begin begins began start starts started " +
+   "only just very quite really almost nothing anything something everything anywhere somewhere everywhere " +
+   "all any some most more less many much few both each every other another same own " +
+   "no not never none nobody nowhere without also even still again once twice always often sometimes " +
+   "when where while what which who whom whose why how than then there here").split(/\s+/)
+);
+
 /**
  * Broaden a query on retries WITHOUT destroying the leading named entity.
  * Capitalisation-INDEPENDENT: the protected entity is the LEADING run of
@@ -964,11 +990,14 @@ function broadenQuery(query: string, level: number): string {
   const tokens = query.split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return query;
 
-  const isGeneric = (t: string) => GENERIC_DESCRIPTORS.has(t.toLowerCase());
+  const isGeneric = (t: string) =>
+    GENERIC_DESCRIPTORS.has(t.toLowerCase()) || BROADEN_STOPWORDS.has(t.toLowerCase());
 
-  // 1. Protected entity = leading run of non-generic tokens (no caps dependency).
+  // 1. Protected entity = leading run of non-generic tokens (no caps dependency),
+  //    capped at 3 tokens: a longer run is a sentence fragment, not a named
+  //    entity, and protecting it whole made every retry a no-op.
   let entityEnd = 0;
-  while (entityEnd < tokens.length && !isGeneric(tokens[entityEnd])) entityEnd++;
+  while (entityEnd < tokens.length && entityEnd < 3 && !isGeneric(tokens[entityEnd])) entityEnd++;
   const entity = tokens.slice(0, entityEnd);
 
   // 2. Remaining meaningful (non-generic) words, in source order.
@@ -982,8 +1011,14 @@ function broadenQuery(query: string, level: number): string {
     : meaningful.slice(0, level === 1 ? 4 : 2);
 
   // No leading entity and no meaningful words → last-resort position trim.
-  if (chosen.length === 0) return tokens.slice(0, level === 1 ? 4 : 2).join(" ") || query;
-  return chosen.join(" ");
+  const result = (chosen.length ? chosen : tokens.slice(0, level === 1 ? 4 : 2)).join(" ") || query;
+
+  // 4. An unchanged query is skipped upstream (it would re-fetch and re-score
+  //    the exact same pool), so force a real difference: trim from the tail.
+  if (result === query && tokens.length > 2) {
+    return tokens.slice(0, level === 1 ? tokens.length - 1 : 2).join(" ");
+  }
+  return result;
 }
 
 const SOURCE_POOL_PER_PROVIDER = 5; // candidates pulled from each source

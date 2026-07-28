@@ -265,6 +265,40 @@ function buildPlanPrompt(
 }
 
 /**
+ * Parse the planner's JSON array, salvaging complete rows when the output is
+ * truncated or one element is malformed. A strict single JSON.parse dropped
+ * ALL beats of the chunk to the keyword fallback on any defect — turning one
+ * bad character into six literal-script search queries.
+ */
+function parsePlanArray(text: string): { rows: GeminiQuery[]; salvaged: boolean } {
+  const raw = text.match(/\[[\s\S]*\]/)?.[0] ?? text;
+  try {
+    return { rows: JSON.parse(raw) as GeminiQuery[], salvaged: false };
+  } catch {
+    // Scan top-level {...} objects (string-aware) and keep every one that parses.
+    const rows: GeminiQuery[] = [];
+    let depth = 0, start = -1, inStr = false, esc = false;
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      if (esc) { esc = false; continue; }
+      if (ch === "\\") { esc = inStr; continue; }
+      if (ch === '"') { inStr = !inStr; continue; }
+      if (inStr) continue;
+      if (ch === "{") { if (depth === 0) start = i; depth++; }
+      else if (ch === "}" && depth > 0) {
+        depth--;
+        if (depth === 0 && start >= 0) {
+          try { rows.push(JSON.parse(raw.slice(start, i + 1)) as GeminiQuery); } catch { /* skip bad row */ }
+          start = -1;
+        }
+      }
+    }
+    if (rows.length === 0) throw new Error(`planner returned unparsable JSON (${raw.length} chars)`);
+    return { rows, salvaged: true };
+  }
+}
+
+/**
  * One Gemini planning request for a single chunk. Delegates all model
  * selection / retry / failover to the shared {@link callGemini} helper (each
  * live model tried once, 45s timeout, transient → back off + fail over,
@@ -292,7 +326,11 @@ async function requestPlanChunk(prompt: string, runId: string, apiKey: string, m
     const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
     // Cost Monitoring — planner is a Gemini text call; meter real token usage.
     recordGemini(runId, "geminiText", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, usedModel);
-    return JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as GeminiQuery[];
+    const parsed = parsePlanArray(text);
+    if (parsed.salvaged) {
+      log(runId, "warn", `Gemini planner JSON was malformed — salvaged ${parsed.rows.length} complete row(s) from the chunk`, { stage: "plan" });
+    }
+    return parsed.rows;
   } catch (e) {
     log(runId, "warn", `Gemini planner unavailable (${(e as Error).message.slice(0, 120)}) — falling back to keyword planner for those beats`, { stage: "plan" });
     return null;
@@ -322,7 +360,10 @@ async function planVisualQueries(
   for (let start = 0; start < beats.length; start += PLAN_CHUNK_SIZE) {
     const chunk = beats.slice(start, start + PLAN_CHUNK_SIZE);
     const prompt = buildPlanPrompt(chunk, guidance, scriptContext, carryOver);
-    const arr = await requestPlanChunk(prompt, runId, apiKey, model);
+    // One extra shot per chunk: the keyword fallback searches with literal
+    // script fragments, so a second call is far cheaper than losing 6 beats.
+    const arr = (await requestPlanChunk(prompt, runId, apiKey, model))
+      ?? (await requestPlanChunk(prompt, runId, apiKey, model));
     if (arr) {
       for (const q of arr) {
         if (typeof q.index === "number" && q.visual_query) {

@@ -395,7 +395,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   AUDIO_TARGET_LUFS: "-14",
   AVATAR_FREQUENCY_PERCENT: "15",
   AVATAR_SYNC_OFFSET_MS: "0",
-  REAL_RATIO_PERCENT: "50",
+  REAL_RATIO_PERCENT: "80", // keep in sync with the studio-pipeline fallback and docs/DESIGN.md (real:AI ≈ 80:20)
   VISUAL_MODE: "mix",
   FOOTAGE_SOURCES: "youtube,pexels,pixabay,openverse,wikimedia,archive,web",
   REAL_MATCH_THRESHOLD: "85",
