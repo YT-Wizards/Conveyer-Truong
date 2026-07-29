@@ -6,6 +6,11 @@ interface RunRow {
   id: string;
   title: string | null;
   status: "pending" | "running" | "done" | "error" | "cancelled" | "interrupted";
+  /**
+   * Set when the run finished but didn't deliver what was asked for — deliberately NOT
+   * a status, because the run really is 'done'. 'avatar_all' = no avatar footage at all.
+   */
+  degraded: "avatar_all" | "avatar_partial" | null;
   created_at: string;
   updated_at: string;
   output_path: string | null;
@@ -73,7 +78,23 @@ export default function RunsListPage() {
                   {new Date(r.created_at.endsWith("Z") ? r.created_at : r.created_at + "Z").toLocaleString()}
                 </div>
               </div>
-              <span className={`tag tag-${r.status}`}>{r.status}</span>
+              {/* A degraded run is 'done', but showing it the same green as a clean run is
+                  what let a faceless video pass for a finished avatar render. Same tag slot,
+                  warning colours, and it says so. */}
+              {r.status === "done" && r.degraded ? (
+                <span
+                  className="tag tag-degraded"
+                  title={
+                    r.degraded === "avatar_all"
+                      ? "Completed with warnings — the final video has NO avatar footage"
+                      : "Completed with warnings — some beats fell back to b-roll"
+                  }
+                >
+                  done ⚠
+                </span>
+              ) : (
+                <span className={`tag tag-${r.status}`}>{r.status}</span>
+              )}
             </div>
           </Link>
         ))}

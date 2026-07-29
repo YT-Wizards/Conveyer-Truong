@@ -3,9 +3,18 @@ import { getSetting } from "../settings";
 /**
  * Shared HeyGen API client — auth + asset upload.
  *
- * HeyGen v1/v2 (supported through 2026-10-31) is what we target; it matches the
- * character/voice/video_inputs shape this app uses. See
- * docs/DESIGN.md for the full confirmed API surface.
+ * Version-agnostic on purpose: these helpers take a caller-supplied path against
+ * api.heygen.com, and v1, v2 and v3 all share the same host and `X-Api-Key` auth. So
+ * Avatar IV/Legacy (v2 `/v2/video/generate`) and Avatar V (v3 `/v3/videos`) both go
+ * through heygenPost/heygenGet — nothing here is per-version.
+ *
+ * uploadAsset() posts a RAW body to upload.heygen.com/v1/asset. Its `data.id` works as
+ * an `audio_asset_id` on BOTH v2 and v3 (verified: the asset resolves via
+ * GET /v3/assets/{id} and rendered end-to-end), which is why there is no v3 multipart
+ * upload here. /v3/assets exists and returns `data.asset_id` — a different shape — but
+ * we have no need of it.
+ *
+ * See docs/DESIGN.md for the v2 surface; CLAUDE.md for the probed v3 contract.
  *
  * Auth: `X-Api-Key` header on every call.
  */

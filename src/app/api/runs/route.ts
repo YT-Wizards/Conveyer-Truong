@@ -20,10 +20,10 @@ const setPresetSnapshot = db.prepare(
 // created_at. Keyset (not OFFSET) stays correct as new runs arrive during polling.
 // Soft-deleted runs (deleted_at set) are hidden from every listing.
 const listRuns = db.prepare(
-  "SELECT id, title, folder_name, status, created_at, updated_at, output_path, config_json FROM runs WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT ?"
+  "SELECT id, title, folder_name, status, degraded, created_at, updated_at, output_path, config_json FROM runs WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT ?"
 );
 const listRunsBefore = db.prepare(
-  "SELECT id, title, folder_name, status, created_at, updated_at, output_path, config_json FROM runs WHERE deleted_at IS NULL AND created_at < ? ORDER BY created_at DESC LIMIT ?"
+  "SELECT id, title, folder_name, status, degraded, created_at, updated_at, output_path, config_json FROM runs WHERE deleted_at IS NULL AND created_at < ? ORDER BY created_at DESC LIMIT ?"
 );
 
 export async function GET(req: Request) {

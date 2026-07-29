@@ -13,7 +13,6 @@ import {
   getBillingProfiles,
   subscriptionView,
   elevenlabsCharsToCredits,
-  heygenSecondsToCredits,
   effectiveAllocationEur,
   elevenlabsIsFlash,
   providerBillingMode,
@@ -55,7 +54,6 @@ export async function GET() {
 
   const fx = Number(getSetting("COST_USD_TO_EUR")) || 0.92;
   const flash = elevenlabsIsFlash();
-  const heygenCreditsPerMin = SUB_META.heygen.creditsPerMinute ?? 20;
 
   // ── Current billing period — one shared clock anchored on a configurable day ──
   const cycleStartDay = Number(getSetting("BILLING_CYCLE_START_DAY")) || 1;
@@ -69,20 +67,23 @@ export async function GET() {
   // by construction — no cross-aggregation subtraction. ──
   const marginalByRun = new Map<string, number>(); // Σ payg € per run
   const geminiByRun = new Map<string, number>(); // payg Gemini €
-  const aiPaygByRun = new Map<string, number>(); // payg AI b-roll € (kie + 69labs)
+  const heygenByRun = new Map<string, number>(); // payg HeyGen € (avatar clips — real API spend)
+  const aiPaygByRun = new Map<string, number>(); // payg AI b-roll € (kie + 69labs + magnific)
   const elevenCharsByRun = new Map<string, number>();
-  const heygenSecByRun = new Map<string, number>();
   const add = (m: Map<string, number>, k: string, v: number) => m.set(k, (m.get(k) ?? 0) + v);
   for (const row of spendByRunProvider()) {
     const mode = providerBillingMode(row.provider);
     if (mode === "payg") {
       add(marginalByRun, row.runId, row.amountEur);
-      if (providerBase(row.provider) === "gemini") add(geminiByRun, row.runId, row.amountEur);
+      const base = providerBase(row.provider);
+      // HeyGen's API is pay-as-you-go, so its metered € is REAL per-run spend. Split out
+      // from aiPayg so it reports as itself (it's the avatar, not b-roll) — the three
+      // buckets stay exhaustive, so marginal = gemini + heygen + aiPayg by construction.
+      if (base === "gemini") add(geminiByRun, row.runId, row.amountEur);
+      else if (base === "heygen") add(heygenByRun, row.runId, row.amountEur);
       else add(aiPaygByRun, row.runId, row.amountEur);
     } else if (mode === "subscription") {
-      const base = providerBase(row.provider);
-      if (base === "elevenlabs") add(elevenCharsByRun, row.runId, row.units);
-      else if (base === "heygen") add(heygenSecByRun, row.runId, row.units);
+      if (providerBase(row.provider) === "elevenlabs") add(elevenCharsByRun, row.runId, row.units);
     }
   }
 
@@ -92,6 +93,7 @@ export async function GET() {
     const durationSec = typeof r.duration_sec === "number" && r.duration_sec > 0 ? r.duration_sec : null;
     const marginalEur = marginalByRun.get(r.id) ?? 0;
     const geminiEur = geminiByRun.get(r.id) ?? 0;
+    const heygenEur = heygenByRun.get(r.id) ?? 0;
     const aiPaygEur = aiPaygByRun.get(r.id) ?? 0;
     return {
       runId: r.id,
@@ -101,9 +103,9 @@ export async function GET() {
       durationSec,
       marginalEur,
       geminiEur,
+      heygenEur,
       aiPaygEur,
       elevenlabsCredits: elevenlabsCharsToCredits(elevenCharsByRun.get(r.id) ?? 0, flash),
-      heygenCredits: heygenSecondsToCredits(heygenSecByRun.get(r.id) ?? 0, heygenCreditsPerMin),
       // Per-video cost/min is MARGINAL ÷ minutes (the added cost only).
       costPerMinute: durationSec ? marginalEur / (durationSec / 60) : null,
     };
@@ -117,7 +119,6 @@ export async function GET() {
   const units = monthlyUnitsByProvider(periodStartIso, period.endIso);
   const sumUnits = (p: string) => units.filter((u) => u.provider === p).reduce((s, u) => s + u.units, 0);
   const elevenlabsChars = sumUnits("elevenlabs");
-  const heygenSeconds = sumUnits("heygen");
 
   interface SubEntry {
     id: string;
@@ -132,20 +133,17 @@ export async function GET() {
     pct: number;
     overageEur: number;
   }
-  // HeyGen is now a pay-as-you-go provider (its metered € flows into marginal/Variable via
-  // providerBillingMode), so it no longer renders a subscription card here — only ElevenLabs
-  // remains a subscription. A leftover BILLING_PROFILES.heygen entry is harmless: it's simply
-  // ignored (never summed as a fixed fee, so no double-count with the new payg spend).
+  // HeyGen's API is pay-as-you-go (its metered € flows into marginal/Variable via
+  // providerBillingMode), so it renders no subscription card — ElevenLabs is the only
+  // subscription. A leftover BILLING_PROFILES.heygen entry is harmless: it's simply
+  // ignored (never summed as a fixed fee, so no double-count with the payg spend).
   const subscriptions: SubEntry[] = (["elevenlabs"] as SubProviderId[])
     .filter((id) => providers.find((p) => p.id === id)?.active)
     .map((id): SubEntry => {
       const prof = profiles[id];
       const configured = Boolean(prof?.plan); // a plan (or "Custom") has been chosen
       if (configured) {
-        const usedCredits =
-          id === "elevenlabs"
-            ? elevenlabsCharsToCredits(elevenlabsChars, flash)
-            : heygenSecondsToCredits(heygenSeconds, heygenCreditsPerMin);
+        const usedCredits = elevenlabsCharsToCredits(elevenlabsChars, flash);
         const v = subscriptionView(id, prof!, usedCredits);
         return {
           id,
@@ -176,7 +174,9 @@ export async function GET() {
   const runsWithEffective = runs.map((r) => {
     let estimable = true;
     let alloc = 0;
-    for (const [id, credits] of [["elevenlabs", r.elevenlabsCredits], ["heygen", r.heygenCredits]] as const) {
+    // ElevenLabs only — HeyGen has no monthly fee to allocate a share of; its API spend is
+    // already real money in r.marginalEur (pay-as-you-go).
+    for (const [id, credits] of [["elevenlabs", r.elevenlabsCredits]] as const) {
       if (credits <= 0) continue; // this run didn't use that subscription provider
       const plan = allocPlan[id];
       const part = plan ? effectiveAllocationEur(credits, plan.monthlyEur, plan.quotaCredits) : null;

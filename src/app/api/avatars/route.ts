@@ -4,7 +4,7 @@ import path from "node:path";
 import { DATA_DIR } from "@/lib/run-paths";
 import { ensureInit } from "@/lib/init";
 import { listAvatars, createAvatar, getAvatar, updateAvatar, type AvatarEngine } from "@/lib/avatars";
-import { ingestAvatar, verifyHeygenAvatar } from "@/lib/services/heygen-avatar";
+import { ingestAvatar, verifyHeygenAvatar, checkAvatarVSupport } from "@/lib/services/heygen-avatar";
 import { getSetting } from "@/lib/settings";
 
 export const runtime = "nodejs";
@@ -59,6 +59,11 @@ export async function POST(req: Request) {
   // mark it ready so the pipeline can use it immediately. importType "talking_photo"
   // → talking_photo_id (talking_photo engine); anything else → avatar_id (rendered via
   // character.type "avatar", our photo_avatar_group path).
+  //
+  // Avatar V reuses THIS path rather than adding a second one: the Avatar V picker just
+  // supplies a heygenId it knows is compatible, plus apiEngine=avatar_v. That works
+  // because a v3 look id and a v2 avatar id are the same avatar seen through two APIs —
+  // /v2/avatar/{that id}/details resolves and reports type "talking_photo".
   const importHeygenId = String(form.get("heygenId") || "").trim();
   if (importHeygenId) {
     const pickedEngine: AvatarEngine =
@@ -81,6 +86,34 @@ export async function POST(req: Request) {
       );
     }
     const importEngine: AvatarEngine = check.engine ?? pickedEngine;
+
+    // Avatar V requested? Confirm with HeyGen, now. The picker only lists compatible
+    // avatars, but the client is not the gate: support is per-avatar, decided by server
+    // state we cannot predict, and mutable — so it is read live and never cached. Getting
+    // this wrong means a 400 on every avatar beat, mid-run, after the voiceover is paid for.
+    const wantsAvatarV = String(form.get("apiEngine") || "") === "avatar_v";
+    if (wantsAvatarV) {
+      const cap = await checkAvatarVSupport(importHeygenId);
+      if (!cap.ok) {
+        return NextResponse.json(
+          {
+            error:
+              cap.error === "auth"
+                ? "Couldn't check Avatar V support — HeyGen rejected your API key (401 Unauthorized). Fix it in Settings, then try again."
+                : cap.error,
+          },
+          { status: 400 }
+        );
+      }
+      if (!cap.supported) {
+        // Never silently fall back to another engine — the operator chose Avatar V.
+        return NextResponse.json(
+          { error: "This HeyGen avatar doesn't support Avatar V. Pick one from the compatible list, or choose Avatar IV instead." },
+          { status: 400 }
+        );
+      }
+    }
+
     const chIdRaw = String(form.get("channelId") || "").trim();
     let importedId: number;
     try {
@@ -88,7 +121,12 @@ export async function POST(req: Request) {
         name,
         description: String(form.get("description") || "").trim() || null,
         engine: importEngine,
-        use_avatar_iv: String(form.get("useAvatarIv") || "") === "1",
+        // Meaningless on the v3 path — Avatar V is selected by api_engine, not by this v2 flag.
+        use_avatar_iv: !wantsAvatarV && String(form.get("useAvatarIv") || "") === "1",
+        api_engine: wantsAvatarV ? "avatar_v" : null,
+        // The operator created this avatar on HeyGen — we only reference it.
+        // Marks the row so deleting it here never deletes their HeyGen asset.
+        imported: true,
         channel_id: chIdRaw ? Number(chIdRaw) : null,
         status: "ready",
       });

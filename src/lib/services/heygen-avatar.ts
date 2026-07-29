@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getAvatar, updateAvatar, type AvatarEngine } from "../avatars";
+import { getAvatar, updateAvatar, type AvatarEngine, type ApiEngine } from "../avatars";
 import { DATA_DIR } from "../run-paths";
 import { generateAvatarImage } from "./kie";
 import { log } from "../logger";
@@ -58,6 +58,151 @@ export async function verifyHeygenAvatar(
 
   // 3) Not an avatar, a talking photo, or a group → genuinely absent → reject.
   return { engine: null, checked: true };
+}
+
+/* ─────────────────── Avatar V capability (HeyGen v3) ───────────────────
+ * Avatar V is an ENGINE, not an avatar type. HeyGen's own docs say it is Digital-Twin
+ * only; the live API disagrees and accepts it for ordinary photo avatars, so this code
+ * follows the API, not the docs.
+ *
+ * Availability is per-avatar and comes from ONE place: `supported_api_engines` on the
+ * look. It is derived from server state we cannot see, enumerate, or predict — avatars
+ * created through our own upload flow arrive WITHOUT avatar_v, and identical-looking
+ * avatars disagree — so it is never inferred and never cached. The current API response
+ * is the only authority.
+ *
+ * v3 shares the host + X-Api-Key auth of v1/v2 (see tts.ts → /v3/voices/speech), so
+ * heygenGet works unchanged. Note a v3 look id IS a v2 avatar id — the same avatar seen
+ * through two APIs — which is why these ids flow straight into the v2 import path.
+ */
+
+/** One HeyGen avatar offered in the Avatar V picker. Every entry already supports it. */
+export interface CompatibleAvatar {
+  id: string;
+  name: string;
+  previewUrl: string | null;
+}
+
+interface LookJson {
+  id?: string;
+  name?: string;
+  avatar_type?: string;
+  preview_image_url?: string | null;
+  status?: string;
+  supported_api_engines?: string[];
+}
+
+/** Avatar V is available only when the look itself lists it. */
+function supportsAvatarV(look: LookJson): boolean {
+  return Array.isArray(look.supported_api_engines) && look.supported_api_engines.includes("avatar_v");
+}
+
+/** `GET /v3/avatars/looks` → `{ data: [...], has_more, next_token }` (cursor at the TOP level). */
+interface LooksPage {
+  data?: LookJson[] | { looks?: LookJson[] } | null;
+  has_more?: boolean;
+  next_token?: string | null;
+}
+
+/**
+ * The endpoint pages at `limit` 1–50 (default 20). We ask for the max and follow
+ * `next_token` to the end: a picker that silently showed only the operator's first 20
+ * avatars would read as "my avatar is missing from the list", with nothing to indicate
+ * a page boundary caused it. MAX_PAGES is a runaway guard, not a product limit — if it
+ * ever trips we say so rather than quietly truncate.
+ */
+const LOOKS_PAGE_SIZE = 50;
+const LOOKS_MAX_PAGES = 20; // 1000 avatars
+
+/** Rows on one page that support Avatar V. Filtering here is why the picker can't offer a dud. */
+function avatarVCompatible(page: LooksPage): CompatibleAvatar[] {
+  // The documented envelope is a bare `data: [...]` (confirmed live); tolerate a
+  // {data:{looks:[…]}} shape too, and never throw on a non-array.
+  const d = page.data;
+  const list: LookJson[] = Array.isArray(d) ? d : Array.isArray(d?.looks) ? d.looks : [];
+  return list
+    .filter((l): l is LookJson & { id: string } => typeof l.id === "string" && l.id.length > 0)
+    .filter(supportsAvatarV)
+    .map((l) => ({
+      id: l.id,
+      name: l.name?.trim() || l.id,
+      previewUrl: l.preview_image_url ?? null,
+    }));
+}
+
+/**
+ * The operator's own HeyGen avatars that support Avatar V.
+ *
+ * Deliberately NOT filtered by avatar_type: Avatar V is an engine, and the live API
+ * grants it to ordinary photo avatars despite the docs. The only filter that reflects
+ * reality is `supported_api_engines`, which the LIST response already carries — so
+ * capability costs no extra call, and an incompatible avatar is never offered.
+ *
+ * Throws (with HeyGen's own message) so the route can surface auth/rate-limit/network
+ * failures; an account with no compatible avatars is an empty list, not an error.
+ */
+export async function listAvatarVCompatibleAvatars(): Promise<CompatibleAvatar[]> {
+  const out: CompatibleAvatar[] = [];
+  let token: string | null = null;
+
+  for (let page = 0; page < LOOKS_MAX_PAGES; page++) {
+    const q = new URLSearchParams({ ownership: "private", limit: String(LOOKS_PAGE_SIZE) });
+    if (token) q.set("token", token);
+
+    const resp = await heygenGet<LooksPage>(`/v3/avatars/looks?${q.toString()}`);
+    out.push(...avatarVCompatible(resp));
+
+    if (!resp.has_more || !resp.next_token) return out;
+    token = resp.next_token;
+  }
+
+  // Ran out of pages before HeyGen ran out of avatars — surface it instead of pretending
+  // this is the whole list.
+  throw new Error(
+    `You have more than ${LOOKS_MAX_PAGES * LOOKS_PAGE_SIZE} avatars on HeyGen — too many to list here. Please contact support.`
+  );
+}
+
+/**
+ * Ask HeyGen, right now, whether this avatar supports Avatar V.
+ *
+ * The SERVER's authority for the choice — the picker only ever offers compatible
+ * avatars, but the client is not trusted to be the gate. Availability is per-avatar and
+ * mutable, so this is a live read every time; nothing here is cached.
+ *
+ * Unlike verifyHeygenAvatar this does NOT fail open. That function guards a *type hint*
+ * we can safely guess wrong; this one guards an engine that 400s on every beat if the
+ * answer is wrong, mid-run, after the voiceover is paid for. Asking the operator to
+ * retry beats registering a choice we never confirmed.
+ */
+export async function checkAvatarVSupport(
+  avatarId: string
+): Promise<{ ok: boolean; supported?: boolean; error?: string }> {
+  let look: LookJson | null | undefined;
+  try {
+    const resp = await heygenGet<{ data?: LookJson | null }>(
+      `/v3/avatars/looks/${encodeURIComponent(avatarId)}`
+    );
+    look = resp.data;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/\b401\b|\b403\b|unauthorized|forbidden/i.test(msg)) {
+      return { ok: false, error: "auth" };
+    }
+    if (/\b429\b|rate_limit_exceeded|rate limit/i.test(msg)) {
+      // We DID reach HeyGen and the request was well-formed — they're throttling us.
+      // "Couldn't reach HeyGen" would send the operator debugging their network.
+      return { ok: false, error: "HeyGen is rate-limiting your account right now. Wait a moment and try again." };
+    }
+    if (/\b400\b|\b404\b|not found/i.test(msg)) {
+      return { ok: false, error: `HeyGen has no avatar with the id "${avatarId}" on your account.` };
+    }
+    return { ok: false, error: `Couldn't reach HeyGen to check this avatar: ${msg.slice(0, 160)}` };
+  }
+  if (!look?.id) {
+    return { ok: false, error: `HeyGen returned no avatar for the id "${avatarId}".` };
+  }
+  return { ok: true, supported: supportsAvatarV(look) };
 }
 
 type DetailsResult =

@@ -61,11 +61,15 @@ export function GroupCard({ group, values, setValues }: GroupCardProps) {
                   style={{ borderColor: missing ? "var(--danger)" : undefined, cursor: "pointer" }}
                 >
                   <option value="">(default)</option>
-                  {f.options.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
+                  {f.options.map((opt) => {
+                    const value = typeof opt === "string" ? opt : opt.value;
+                    const label = typeof opt === "string" ? opt : opt.label;
+                    return (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    );
+                  })}
                 </select>
               ) : f.multiline ? (
                 <textarea

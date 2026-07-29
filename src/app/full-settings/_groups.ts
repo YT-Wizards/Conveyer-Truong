@@ -19,8 +19,12 @@ export interface Field {
   examples?: string;
   required?: boolean;
   multiline?: boolean;
-  /** If set, renders a <select> dropdown with these options instead of a text input. */
-  options?: string[];
+  /**
+   * If set, renders a <select> dropdown instead of a text input. A plain string is both
+   * the stored value and the label; `{value,label}` separates them, so a friendly label
+   * ("Images only — 💵 Cheapest") can map to a canonical stored value ("image").
+   */
+  options?: (string | { value: string; label: string })[];
 }
 
 export interface Group {
@@ -136,8 +140,19 @@ export const ALL_GROUPS: Group[] = [
     fields: [
       {
         key: "FOOTAGE_SOURCES",
-        desc: "Priority-ordered list of providers to search for real footage. The first that returns a match wins. Videos are used as-is; still images get a Ken Burns zoom. \"archive\" = archive.org (vintage commercials / industrial & educational films, no key needed).",
-        examples: "pexels,pixabay,openverse,wikimedia  ·  archive,wikimedia,pexels",
+        desc: "Priority-ordered list of providers to search for real footage. The first that returns a match wins. Videos are used as-is; still images get a Ken Burns zoom. \"archive\" = archive.org (vintage commercials / industrial & educational films, no key needed). \"serphouse\" = Google Images via SERPHouse (needs SERPHOUSE_API_KEY).",
+        examples: "pexels,pixabay,openverse,wikimedia  ·  archive,wikimedia,pexels,serphouse",
+      },
+      {
+        key: "FALLBACK_AI_MEDIA",
+        label: "AI Fallback Media",
+        desc: "When a scene has no findable real footage and AI fallback kicks in, this is what it may generate. AI VIDEO is far pricier than AI images, so the default is images only. This affects ONLY the real-footage fallback — normal AI generation, avatars and thumbnails are untouched.",
+        examples: "Images only = cheapest & safest (default)  ·  Videos only = priciest  ·  Images + Videos = the old behaviour",
+        options: [
+          { value: "image", label: "Images only — 💵 Cheapest" },
+          { value: "video", label: "Videos only — 🎥 Highest quality" },
+          { value: "both", label: "Images + Videos — ⭐ Best quality" },
+        ],
       },
       {
         key: "PEXELS_API_KEY",
@@ -164,6 +179,11 @@ export const ALL_GROUPS: Group[] = [
         key: "GOOGLE_CSE_CX",
         desc: "Google Programmable Search engine id (cx) for the 'Web (Google)' source. Create one at programmablesearchengine.google.com, set it to search the entire web, and turn ON Image search. Paste the 'Search engine ID' here.",
         examples: "e.g. a1b2c3d4e5f6g7h8i",
+      },
+      {
+        key: "SERPHOUSE_API_KEY",
+        desc: "SERPHouse API key — enables the 'serphouse' footage source: real image-search results (Bing Images, full resolution) for any topic. Like the Web source, images come from the open web, so licensing is your responsibility. Get a key at serphouse.com.",
+        examples: "Bearer token from app.serphouse.com  ·  leave empty to disable",
       },
       {
         key: "STOCK_FOOTAGE_ORIENTATION",
@@ -238,9 +258,9 @@ export const ALL_GROUPS: Group[] = [
     fields: [
       {
         key: "TTS_PROVIDER",
-        desc: "Which TTS service generates the voiceover. `heygen` is the default for Conveyer Grok (uses HEYGEN_API_KEY + HEYGEN_VOICE_ID). `69labs` routes through the 69labs gateway. `elevenlabs` uses the ElevenLabs API directly. `genaipro` uses GenAIPro Labs (an ElevenLabs reseller, async task API). `openai` uses gpt-4o-mini-tts. `minimax` uses MiniMax T2A v2 (cheap, high-quality, supports voice cloning).",
-        examples: "heygen  /  69labs  /  elevenlabs  /  genaipro  /  openai  /  minimax",
-        options: ["heygen", "69labs", "elevenlabs", "genaipro", "openai", "minimax"],
+        desc: "Which TTS service generates the voiceover. `heygen` is the default for Conveyer Grok (uses HEYGEN_API_KEY + HEYGEN_VOICE_ID). `69labs` routes through the 69labs gateway. `elevenlabs` uses the ElevenLabs API directly. `genaipro` uses GenAIPro Labs (an ElevenLabs reseller, async task API). `algrow` uses Algrow (async job API; Stealth voice cloning — requires an Algrow Professional/Ultimate plan). `openai` uses gpt-4o-mini-tts. `minimax` uses MiniMax T2A v2 (cheap, high-quality, supports voice cloning).",
+        examples: "heygen  /  69labs  /  elevenlabs  /  genaipro  /  algrow  /  openai  /  minimax",
+        options: ["heygen", "69labs", "elevenlabs", "genaipro", "algrow", "openai", "minimax"],
       },
       {
         key: "TTS_MODE",
@@ -250,29 +270,44 @@ export const ALL_GROUPS: Group[] = [
       },
       {
         key: "MINIMAX_API_KEY",
-        desc: "MiniMax API key. Required when TTS_PROVIDER=minimax. Get one at platform.minimax.io → API Key (format starts with `sk-api-`).",
-        examples: "sk-api-XXXXXXXXXXXXXXXX…",
+        desc: "MiniMax API key — OR a gateway key when MINIMAX_BASE_URL is set. Native: platform.minimax.io → API Key (`sk-api-…`). Gateway (v98store): paste your v98store key here.",
+        examples: "sk-api-XXXXXXXXXXXXXXXX…  ·  gateway: sk-XXXXXXXX…",
+      },
+      {
+        key: "MINIMAX_BASE_URL",
+        desc: "Optional gateway base URL that proxies MiniMax's native T2A. Leave EMPTY for native api.minimax.io (needs MINIMAX_GROUP_ID). Set to a gateway like `https://v98store.com` to route through it — no Group ID needed, and the gateway key goes in MINIMAX_API_KEY. A trailing `/` or `/v1` is stripped automatically.",
+        examples: "(empty = native)  ·  https://v98store.com",
       },
       {
         key: "MINIMAX_GROUP_ID",
-        desc: "MiniMax Group ID — required for TTS API requests (goes in URL query param). Find it at platform.minimax.io → User Center → Basic Information.",
+        desc: "MiniMax Group ID — required in NATIVE mode only (goes in URL query param); leave blank when MINIMAX_BASE_URL points at a gateway. Find it at platform.minimax.io → User Center → Basic Information.",
         examples: "514136049094139905",
       },
       {
         key: "MINIMAX_VOICE_ID",
-        desc: "MiniMax voice_id (cloned voice or stock voice). Channel profiles can override this per channel.",
-        examples: "moss_audio_a30ccfca-55b2-11f1-ae71-da201e9a1a2f  ·  male-qn-qingse  ·  female-shaonv",
+        desc: "MiniMax voice_id — paste your CLONED voice_id here (or a stock voice). Create a cloned voice once on the MiniMax site (or your Algrow clone tool) and paste the returned id. Channel profiles can override this per channel, so each channel narrates in its own cloned voice.",
+        examples: "moss_audio_a30ccfca-55b2-11f1-ae71-da201e9a1a2f  ·  male-qn-qingse  ·  English_Graceful_Lady",
       },
       {
         key: "MINIMAX_MODEL",
-        desc: "MiniMax TTS model. `speech-02-hd` = best quality. `speech-02-turbo` = faster, slightly lower quality.",
-        examples: "speech-02-hd  ·  speech-02-turbo",
-        options: ["speech-02-hd", "speech-02-turbo"],
+        desc: "MiniMax TTS model. `speech-2.8-hd` = newest, best clone fidelity. `*-turbo` = faster / cheaper, slightly lower quality. `speech-02-*` = older generation.",
+        examples: "speech-2.8-hd  ·  speech-2.8-turbo  ·  speech-2.6-hd  ·  speech-02-hd",
+        options: ["speech-2.8-hd", "speech-2.8-turbo", "speech-2.6-hd", "speech-2.6-turbo", "speech-02-hd", "speech-02-turbo"],
+      },
+      {
+        key: "TTS_VOICE_PROVIDER",
+        desc: "Which engine 69labs uses behind its gateway — only read when TTS_PROVIDER=69labs. `edgetts` (default) expects an Edge voice NAME (en-US-GuyNeural). `elevenlabs` expects an ElevenLabs voice ID. `voice-clone` expects a 69labs voice-clone ID and posts to /voice-clones/generate instead. Sent as `voiceProvider` on /tts/generate — a mismatch between this and TTS_VOICE_ID is what produces \"This Edge TTS voice ID was not found.\" Same setting as the 69labs voice-engine picker on the main Settings page.",
+        examples: "edgetts  /  elevenlabs  /  voice-clone",
+        options: [
+          { value: "edgetts", label: "Edge TTS" },
+          { value: "elevenlabs", label: "ElevenLabs" },
+          { value: "voice-clone", label: "Voice Clone" },
+        ],
       },
       {
         key: "TTS_VOICE_ID",
-        desc: "Voice id for the NON-HeyGen providers (69labs / ElevenLabs / OpenAI). HeyGen ignores this — it uses HEYGEN_VOICE_ID. For ElevenLabs: a voice ID from their library. For OpenAI: a voice name like `alloy`.",
-        examples: "ElevenLabs: G17SuINrv2H9FC6nvetn  ·  OpenAI: alloy, onyx, nova",
+        desc: "Voice id for the NON-HeyGen providers (69labs / ElevenLabs / OpenAI). HeyGen ignores this — it uses HEYGEN_VOICE_ID. For ElevenLabs: a voice ID from their library. For OpenAI: a voice name like `alloy`. For 69labs the expected FORM depends on TTS_VOICE_PROVIDER above: an Edge voice name, an ElevenLabs voice ID, or a 69labs voice-clone ID.",
+        examples: "Edge: en-US-GuyNeural  ·  ElevenLabs: 21m00Tcm4TlvDq8ikWAM  ·  OpenAI: alloy, onyx, nova",
       },
       {
         key: "TTS_MODEL",
@@ -286,8 +321,23 @@ export const ALL_GROUPS: Group[] = [
       },
       {
         key: "GROQ_API_KEY",
-        desc: "Groq Whisper API key — required when TTS_MODE = single-shot. Used to word-align scene boundaries inside the one-shot voiceover so visuals can be cut to match. Cheapest Whisper option (~$0.11/h audio, ~$0.006 per 3-min video). Get one free at console.groq.com/keys.",
-        examples: "gsk_XXXXXXXXXXXXXXXXXXXXXXXX…",
+        desc: "Groq Whisper API key — required when TTS_MODE = single-shot, and to time an UPLOADED voiceover. Word-aligns scene boundaries inside the voiceover so visuals can be cut to match. Cheapest Whisper option (~$0.11/h audio, ~$0.006 per 3-min video). Get one free at console.groq.com/keys. Paste MULTIPLE keys (one per line) to run a free-tier POOL: the transcriber rotates to the next key when one hits its rate limit, then falls through to the fallback gateway below.",
+        examples: "gsk_XXXX…  (one key per line for a rotating pool)",
+      },
+      {
+        key: "TRANSCRIBE_FALLBACK_BASE_URL",
+        desc: "Fallback transcription gateway — any OpenAI-compatible /audio/transcriptions endpoint (OpenAI itself, or a reseller like v98store). Used automatically when Groq is rate-limited mid-file (long uploads trip Groq's free-tier hourly audio quota) or when no Groq key is set. Base URL up to /v1.",
+        examples: "https://api.openai.com/v1  ·  https://v98store.com/v1",
+      },
+      {
+        key: "TRANSCRIBE_FALLBACK_API_KEY",
+        desc: "API key for the fallback transcription gateway. Paid per audio hour (whisper-1 at OpenAI list price is $0.36/h — ~$0.72 for a 2-hour voiceover); the Costs page meters it separately from Groq.",
+        examples: "sk-XXXXXXXXXXXXXXXXXXXXXXXX…",
+      },
+      {
+        key: "TRANSCRIBE_FALLBACK_MODEL",
+        desc: "Whisper model name at the fallback gateway. whisper-1 is the OpenAI name most gateways expose; only whisper-class models return the word-level timestamps this needs (gpt-4o-transcribe does not).",
+        examples: "whisper-1",
       },
       {
         key: "GENAIPRO_API_KEY",
@@ -304,6 +354,28 @@ export const ALL_GROUPS: Group[] = [
         desc: "GenAIPro model_id — an ElevenLabs model name. `eleven_multilingual_v2` (quality, default) / `eleven_turbo_v2_5` / `eleven_flash_v2_5` (faster) / `eleven_v3`.",
         examples: "eleven_multilingual_v2  /  eleven_turbo_v2_5  /  eleven_flash_v2_5  /  eleven_v3",
         options: ["eleven_multilingual_v2", "eleven_turbo_v2_5", "eleven_flash_v2_5", "eleven_v3"],
+      },
+      {
+        key: "ALGROW_API_KEY",
+        desc: "Algrow (algrow.online) API key. Required when VOICEOVER_PROVIDER = algrow. Async TTS job API with Stealth voice cloning (clone your narrators from a ≤30s sample on the Algrow dashboard or via POST /api/voices/clone). Voice endpoints need an Algrow Professional or Ultimate plan. Word timing is recovered via Groq Whisper (set GROQ_API_KEY).",
+        examples: "Algrow dashboard → Settings → API Keys",
+      },
+      {
+        key: "ALGROW_VOICE_ID",
+        desc: "Algrow narration voice_id. For the Stealth engine: a voice_id from GET /api/voices/stealth — including your cloned voices. A channel profile's voice_id overrides this per channel, so each channel can use its own cloned narrator.",
+        examples: "my-narrator (cloned)  ·  Evan (catalog)",
+      },
+      {
+        key: "ALGROW_TTS_ENGINE",
+        desc: "Which engine Algrow renders with (sent as `provider` on /api/generate-simple). `stealth` (default) is the only engine that serves YOUR cloned Stealth voices, and reads TTS_SPEED as its speaking rate. `elevenlabs` resells ElevenLabs and reuses the shared TTS_* fine-tuning (stability/similarity/style/speed + TTS_MODEL). `minimax` needs a voice cloned on Algrow's MiniMax endpoint and a 200+ character script.",
+        examples: "stealth  /  elevenlabs  /  minimax",
+        options: ["stealth", "elevenlabs", "minimax"],
+      },
+      {
+        key: "ALGROW_STEALTH_MODEL",
+        desc: "Stealth model tier. `1.5` (default) bills 1× characters. `2.0` is Algrow's newest, most expressive model — richer delivery and stronger multilingual quality, but bills 2× characters against your TTS credits.",
+        examples: "1.5  /  2.0",
+        options: ["1.5", "2.0"],
       },
     ],
   },

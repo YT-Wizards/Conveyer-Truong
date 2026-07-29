@@ -12,7 +12,7 @@ interface CostRun {
   geminiEur: number;
   aiPaygEur: number; // kie + 69labs (payg AI b-roll)
   elevenlabsCredits: number; // subscription usage — NOT billed per video
-  heygenCredits: number;
+  heygenEur: number;
   costPerMinute: number | null; // marginal ÷ min
   // Effective subscription allocation (2nd reporting layer — mgmt metric, not an invoice).
   // null when a used subscription provider's quota is unknown/unlimited/unconfigured → show "—".
@@ -67,7 +67,6 @@ interface SubMetaEntry {
   quotaLabel: string;
   plans: SubPlan[];
   overageUsdPerCredit: number;
-  creditsPerMinute?: number;
 }
 interface BillingProfile {
   mode: "payg" | "subscription";
@@ -374,8 +373,8 @@ export default function CostsPage() {
     <div>
       <h1>Costs</h1>
       <p className="muted" style={{ marginBottom: 6, fontSize: 14 }}>
-        Spend interpreted through each provider&apos;s real billing model. Subscriptions (ElevenLabs, HeyGen) are a
-        fixed monthly overhead + quota; pay-as-you-go providers (Gemini, kie.ai, …) are metered. A video&apos;s cost is
+        Spend interpreted through each provider&apos;s real billing model. Subscriptions (ElevenLabs) are a
+        fixed monthly overhead + quota; pay-as-you-go providers (HeyGen, Gemini, kie.ai, …) are metered. A video&apos;s cost is
         its <strong>added</strong> (marginal) spend — pay-as-you-go usage only; subscription usage within quota adds nothing.
       </p>
 
@@ -415,8 +414,8 @@ export default function CostsPage() {
         </div>
         <p className="muted" style={{ fontSize: 12.5, marginTop: 0, marginBottom: 12 }}>
           Detected automatically from your configured API keys. Pick the subscription plan you&apos;re on for each
-          subscription provider — nothing is estimated for it until you do. (ElevenLabs and HeyGen bill only by plan;
-          there is no pay-as-you-go option. Plan prices/quotas are approximate list prices — use Custom for your exact figures.)
+          subscription provider — nothing is estimated for it until you do. (ElevenLabs bills only by plan; there is no
+          pay-as-you-go option. Plan prices/quotas are approximate list prices — use Custom for your exact figures.)
         </p>
 
         {!loaded ? (
@@ -578,10 +577,7 @@ export default function CostsPage() {
           }}
         >
           {quotaCards.map((s) => {
-            const creditNote =
-              s.id === "heygen"
-                ? "≈ estimated credits — HeyGen ~20 credits/min, varies by avatar engine"
-                : "≈ estimated credits — 1 credit ≈ 1 character (0.5 for Flash/Turbo)";
+            const creditNote = "≈ estimated credits — 1 credit ≈ 1 character (0.5 for Flash/Turbo)";
             return (
               <div key={s.id} className="card" style={{ padding: "14px 16px" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 8 }}>
@@ -668,9 +664,10 @@ export default function CostsPage() {
 
       {/* Runs table */}
       <p className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
-        Per-video <strong>added</strong> cost — pay-as-you-go usage only. ElevenLabs / HeyGen columns show
+        Per-video <strong>added</strong> cost — pay-as-you-go usage only. The ElevenLabs column shows
         <em> ≈ estimated quota credits</em> consumed, not euros: that usage is covered by your flat monthly plan above,
-        not billed per video (credit conversions are approximate — see the notes on the quota cards).
+        not billed per video (credit conversions are approximate — see the notes on the quota cards). HeyGen is
+        pay-as-you-go, so its column is real metered spend and is included in Added.
         <br />
         <strong>Estimated video cost</strong> = Added cost + allocated share of your monthly subscription.
         This is a management estimate, not your provider&rsquo;s invoice.
@@ -712,8 +709,8 @@ export default function CostsPage() {
               {showBreakdown && (
                 <>
                   <th className="costs-group-sep" style={{ ...th, textAlign: "right" }}>ElevenLabs</th>
-                  <th style={{ ...th, textAlign: "right" }}>HeyGen</th>
-                  <th className="costs-group-sep" style={{ ...th, textAlign: "right" }}>Gemini</th>
+                  <th className="costs-group-sep" style={{ ...th, textAlign: "right" }} title="HeyGen API spend for this video — pay-as-you-go, billed per second of avatar clip. Counts toward Added.">HeyGen</th>
+                  <th style={{ ...th, textAlign: "right" }}>Gemini</th>
                   <th style={{ ...th, textAlign: "right" }}>AI b-roll</th>
                   <th style={{ ...th, textAlign: "right" }} title="Marginal cost — the real EXTRA money this video added (pay-as-you-go providers only). €0 for work covered by an already-paid subscription quota.">Added</th>
                   <th style={{ ...th, textAlign: "right" }}>Added / Min</th>
@@ -745,10 +742,8 @@ export default function CostsPage() {
                     <td className="costs-group-sep" style={subTd} title="Subscription usage — covered by your plan, not billed per video">
                       {fmtCredits(r.elevenlabsCredits)}
                     </td>
-                    <td style={subTd} title="Subscription usage — covered by your plan, not billed per video">
-                      {fmtCredits(r.heygenCredits)}
-                    </td>
-                    <td className="costs-group-sep" style={numTd}>{eurFine(r.geminiEur)}</td>
+                    <td className="costs-group-sep" style={numTd}>{eurFine(r.heygenEur)}</td>
+                    <td style={numTd}>{eurFine(r.geminiEur)}</td>
                     <td style={numTd}>{eurFine(r.aiPaygEur)}</td>
                     <td style={{ ...numTd, fontWeight: 700 }}>{eurFine(r.marginalEur)}</td>
                     <td style={numTd}>{r.costPerMinute != null ? `${eurFine(r.costPerMinute)}/min` : "—"}</td>

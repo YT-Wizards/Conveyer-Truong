@@ -10,6 +10,7 @@ import { ProviderModelFields } from "./_components/ProviderModelFields";
 import { MagnificBlock } from "./_components/MagnificBlock";
 import { ProviderVoiceFields } from "./_components/ProviderVoiceFields";
 import { FootageSources } from "./_components/FootageSources";
+import { FallbackAiMedia } from "./_components/FallbackAiMedia";
 import { AdvancedSection } from "./_components/AdvancedSection";
 
 export default function ParametresPage() {
@@ -121,6 +122,12 @@ export default function ParametresPage() {
             </div>
           </div>
         </div>
+
+        {/* AI Fallback Media — visible on the MAIN page (not buried in Advanced) because it
+            is a cost-protection control; the identical FALLBACK_AI_MEDIA key is also in full
+            settings. Placed here, right after the footage API keys, since it governs what
+            happens when those real-footage sources return nothing. */}
+        <FallbackAiMedia val={val} set={set} />
 
         <AdvancedSection title={tr("Avancé (optionnel)", "Advanced (optional)")}>
           {/* AI media (KIE_AI_MEDIA) moved to the Run page, shown contextually per visual mode. */}

@@ -15,12 +15,12 @@ vi.mock("./settings", () => ({
 
 import {
   elevenlabsCharsToCredits,
-  heygenSecondsToCredits,
   effectiveAllocationEur,
   subscriptionView,
   providerBillingMode,
   billingPeriod,
   SUB_META,
+  COST_PROVIDERS,
   getBillingProfiles,
   isSubProvider,
 } from "./billing";
@@ -30,12 +30,6 @@ describe("unit → credits conversion", () => {
     expect(elevenlabsCharsToCredits(1000, false)).toBe(1000);
     expect(elevenlabsCharsToCredits(1000, true)).toBe(500);
     expect(elevenlabsCharsToCredits(-5, false)).toBe(0);
-  });
-  it("HeyGen clip-seconds → credits via credits/minute", () => {
-    // 20 credits/min → 60s = 20 credits, 30s = 10 credits
-    expect(heygenSecondsToCredits(60, 20)).toBeCloseTo(20, 6);
-    expect(heygenSecondsToCredits(30, 20)).toBeCloseTo(10, 6);
-    expect(heygenSecondsToCredits(0, 20)).toBe(0);
   });
 });
 
@@ -90,14 +84,6 @@ describe("subscriptionView — known plan", () => {
     expect(v.pct).toBeCloseTo(150, 6);
     expect(v.overageCredits).toBe(50_000);
     expect(v.overageUsd).toBeCloseTo(11, 6);
-  });
-  it("HeyGen Creator: overage at $0.05/credit", () => {
-    // Creator quota 200 credits; use 260 → 60 overage × 0.05 = $3
-    const v = subscriptionView("heygen", { mode: "subscription", plan: "Creator" }, 260);
-    expect(v.monthlyUsd).toBe(29);
-    expect(v.quotaCredits).toBe(200);
-    expect(v.overageCredits).toBe(60);
-    expect(v.overageUsd).toBeCloseTo(3, 6);
   });
 });
 
@@ -201,9 +187,17 @@ describe("monthly reconciliation — Total = Fixed + Variable, subs excluded fro
 describe("metadata + profiles", () => {
   it("SUB_META has the expected providers and Creator tiers", () => {
     expect(SUB_META.elevenlabs.plans.find((p) => p.id === "Creator")?.monthlyUsd).toBe(22);
-    expect(SUB_META.heygen.plans.find((p) => p.id === "Creator")?.monthlyUsd).toBe(29);
     expect(isSubProvider("elevenlabs")).toBe(true);
     expect(isSubProvider("kie")).toBe(false);
+  });
+  // HeyGen's API is pay-as-you-go (per-second USD wallet, no plan), so it must never be
+  // modelled as a subscription: no tier catalog, and its metered € is real spend that
+  // providerBillingMode routes into the marginal/Variable total.
+  it("HeyGen is pay-as-you-go, never a subscription", () => {
+    expect(isSubProvider("heygen")).toBe(false);
+    expect(SUB_META).not.toHaveProperty("heygen");
+    expect(providerBillingMode("heygen")).toBe("payg");
+    expect(COST_PROVIDERS.find((p) => p.id === "heygen")?.billingType).toBe("payg");
   });
   it("getBillingProfiles parses JSON and fails open to {}", () => {
     store.values.BILLING_PROFILES = JSON.stringify({ elevenlabs: { mode: "subscription", plan: "Creator" } });

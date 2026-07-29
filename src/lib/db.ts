@@ -65,7 +65,9 @@ db.exec(`
     config_json TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-    output_path TEXT
+    output_path TEXT,
+    -- 'avatar_all' | 'avatar_partial' | NULL — see the tryAddColumn below.
+    degraded TEXT
   );
 
   -- Live app-process registry (DIAGNOSTIC ONLY — clustering is NOT supported).
@@ -124,6 +126,15 @@ db.exec(`
   --   status        — pending | training | ready | error
   --   motion_prompt — optional custom_motion_prompt (Avatar IV expressiveness)
   --   use_avatar_iv — '1' to apply HeyGen's higher-realism Avatar IV engine
+  --   imported      — '1' when the row only REFERENCES an avatar the operator made
+  --                   on HeyGen (import-by-id). We did not create that asset, so we
+  --                   must never delete it from their HeyGen account. NULL = ours.
+  --   api_engine    — 'avatar_v' when the operator CHOSE HeyGen's Avatar V engine
+  --                   (rendered via the v3 API). NULL = rendered via v2, where
+  --                   use_avatar_iv picks Avatar IV vs Legacy. This is intent, NOT a
+  --                   cached capability: whether an avatar supports Avatar V comes from
+  --                   HeyGen's live supported_api_engines and is never stored, because
+  --                   it is derived from server state we can't see and can change.
   CREATE TABLE IF NOT EXISTS avatars (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
@@ -138,6 +149,8 @@ db.exec(`
     error TEXT,
     motion_prompt TEXT,
     use_avatar_iv TEXT,
+    imported TEXT,
+    api_engine TEXT,
     channel_id INTEGER,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -206,6 +219,29 @@ tryAddColumn("avatars", "use_avatar_iv TEXT");
 tryAddColumn("avatars", "preview_url TEXT");
 tryAddColumn("avatars", "ref_image_path TEXT");
 tryAddColumn("avatars", "channel_id INTEGER");
+// Provenance: '1' = we only REFERENCE an avatar the operator created on HeyGen.
+tryAddColumn("avatars", "imported TEXT");
+// 'avatar_v' = the operator chose Avatar V (v3). NULL = the v2 path. Intent, not a
+// cached capability. No backfill: NULL is already correct for every existing row.
+tryAddColumn("avatars", "api_engine TEXT");
+// Backfill for rows imported before the column existed — otherwise they stay
+// indistinguishable from ours and deleting one would destroy the operator's own
+// HeyGen asset (the bug this column fixes).
+//
+// The tell: EVERY locally-created avatar has a ref_image_path (uploaded, or
+// generated from the description during ingest) by the time it earns a
+// heygen_id; the import path never sets one. Idempotent — only fills NULLs.
+// Deliberately biased toward "imported": a false positive merely leaves an
+// orphaned HeyGen slot (recoverable at app.heygen.com), while a false negative
+// deletes an asset we don't own (not recoverable).
+try {
+  db.exec(
+    `UPDATE avatars SET imported = '1'
+      WHERE imported IS NULL AND ref_image_path IS NULL AND heygen_id IS NOT NULL`
+  );
+} catch {
+  // older DB shape / column missing — nothing to backfill
+}
 tryAddColumn("channels", "visual_prompt TEXT");
 // Per-channel ElevenLabs narration voice (NULL = global ELEVENLABS_VOICE_ID).
 tryAddColumn("channels", "voice_id TEXT");
@@ -221,6 +257,20 @@ tryAddColumn("runs", "avatar_heygen_id TEXT");
 tryAddColumn("runs", "avatar_image_key TEXT");
 tryAddColumn("runs", "avatar_use_iv TEXT");
 tryAddColumn("runs", "avatar_motion_prompt TEXT");
+// Which HeyGen engine this run renders its avatar with: 'avatar_v' (v3) or NULL (v2,
+// where avatar_use_iv picks Avatar IV vs Legacy).
+//
+// This CANNOT be derived from the columns above. Stage 1 stores an Avatar V avatar as
+// engine='talking_photo' + use_avatar_iv=NULL — byte-identical to a Legacy avatar. So
+// without this column a resumed run cannot tell the two apart, would fall onto the v2
+// path, and would silently render Avatar V as Legacy while billing $1/min instead of $4.
+//
+// Nor can it be read live from avatars.api_engine via avatar_db_id: the whole point of
+// these avatar_* columns is that a run replays what it was CREATED with. The avatar row
+// can be edited or deleted between create and resume — and if it is gone, a live read
+// finds nothing and degrades to v2. That is the same silent substitution, only later
+// and harder to see. NULL is correct for every existing row: none of them is Avatar V.
+tryAddColumn("runs", "avatar_api_engine TEXT");
 
 // Set (datetime) when the operator deletes a job from the Jobs page. Soft
 // delete: the run row + run_costs are KEPT so the Costs page stays byte-for-byte
@@ -234,5 +284,17 @@ tryAddColumn("runs", "deleted_at TEXT");
 // on startup, any running/pending run NOT owned by the current process belonged
 // to a dead process and is recovered to status 'interrupted'.
 tryAddColumn("runs", "owner_instance TEXT");
+
+// The run finished and produced a real video, but not the one that was asked for:
+//   'avatar_all'     — every avatar beat failed; the video has NO avatar footage
+//   'avatar_partial' — some avatar beats fell back to b-roll
+//   NULL             — delivered as planned
+// A CODE, not a message: the UI renders it bilingually, so no English leaks out of
+// the pipeline into the operator's screen. It is NOT a status — the run really is
+// 'done' (the video exists and is downloadable), and making it a status would mean
+// teaching resume/retry a state that isn't a failure. NULL for every existing row is
+// already correct: nothing that finished before this column existed is known to have
+// degraded, and guessing from old logs would be inventing history.
+tryAddColumn("runs", "degraded TEXT");
 
 export default db;

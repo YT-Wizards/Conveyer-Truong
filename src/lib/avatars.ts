@@ -13,7 +13,27 @@ import db from "./db";
  * for the HeyGen API shapes.
  */
 
+/**
+ * Which HeyGen object this avatar is — NOT which engine renders it.
+ * Both render on v1/v2 (`/v2/video/generate`).
+ */
 export type AvatarEngine = "talking_photo" | "photo_avatar_group";
+
+/**
+ * The HeyGen v3 engine the operator CHOSE for this avatar. Avatar V exists only on
+ * v3 (`POST /v3/videos`), so this doubles as "render this one via v3".
+ *
+ * This is INTENT, not capability — a deliberate distinction:
+ *   • intent     (ours)    — stable, so we persist it.
+ *   • capability (HeyGen's) — `supported_api_engines`, derived from server state we
+ *     cannot see or predict, and demonstrably mutable. NEVER persisted; always read
+ *     live from the current API response, which is the only authority.
+ *
+ * Storing capability would let a months-old cached "eligible" 400 on every beat,
+ * mid-run, after the voiceover is already paid for.
+ */
+export type ApiEngine = "avatar_v";
+
 export type AvatarStatus = "pending" | "training" | "ready" | "error";
 
 export interface Avatar {
@@ -37,6 +57,18 @@ export interface Avatar {
   motion_prompt: string | null;
   /** "1" to apply HeyGen's higher-realism Avatar IV engine. */
   use_avatar_iv: string | null;
+  /**
+   * "1" when this row only REFERENCES an avatar the operator created on HeyGen
+   * (import-by-id). We never created that asset, so deleting this row must not
+   * delete it from their HeyGen account. NULL = created by us (ours to clean up).
+   */
+  imported: string | null;
+  /**
+   * "avatar_v" when the operator chose HeyGen's Avatar V engine (rendered via v3).
+   * NULL = rendered via v2, where `use_avatar_iv` picks Avatar IV vs Legacy.
+   * Intent, never a cached capability — see ApiEngine.
+   */
+  api_engine: string | null;
   /** Optional channel this avatar belongs to (NULL = available to all). */
   channel_id: number | null;
   created_at: string;
@@ -44,14 +76,14 @@ export interface Avatar {
 }
 
 const COLS =
-  "id, name, description, engine, heygen_id, group_id, image_key, ref_image_path, preview_url, status, error, motion_prompt, use_avatar_iv, channel_id, created_at, updated_at";
+  "id, name, description, engine, heygen_id, group_id, image_key, ref_image_path, preview_url, status, error, motion_prompt, use_avatar_iv, imported, api_engine, channel_id, created_at, updated_at";
 
 const listStmt = db.prepare(`SELECT ${COLS} FROM avatars ORDER BY created_at DESC`);
 const getStmt = db.prepare(`SELECT ${COLS} FROM avatars WHERE id = ?`);
 const getByNameStmt = db.prepare(`SELECT ${COLS} FROM avatars WHERE name = ?`);
 const insertStmt = db.prepare(
-  `INSERT INTO avatars (name, description, engine, image_key, ref_image_path, status, motion_prompt, use_avatar_iv, channel_id)
-   VALUES (@name, @description, @engine, @image_key, @ref_image_path, @status, @motion_prompt, @use_avatar_iv, @channel_id)`
+  `INSERT INTO avatars (name, description, engine, image_key, ref_image_path, status, motion_prompt, use_avatar_iv, imported, api_engine, channel_id)
+   VALUES (@name, @description, @engine, @image_key, @ref_image_path, @status, @motion_prompt, @use_avatar_iv, @imported, @api_engine, @channel_id)`
 );
 const deleteStmt = db.prepare("DELETE FROM avatars WHERE id = ?");
 
@@ -76,6 +108,10 @@ export interface CreateAvatarInput {
   status?: AvatarStatus;
   motion_prompt?: string | null;
   use_avatar_iv?: boolean;
+  /** true = we only reference an operator-owned HeyGen avatar; never delete it remotely. */
+  imported?: boolean;
+  /** "avatar_v" = render this avatar on v3 with Avatar V. Null = the v2 path. */
+  api_engine?: ApiEngine | null;
   channel_id?: number | null;
 }
 
@@ -92,6 +128,8 @@ export function createAvatar(input: CreateAvatarInput): number {
     status: input.status ?? "pending",
     motion_prompt: input.motion_prompt?.trim() || null,
     use_avatar_iv: input.use_avatar_iv ? "1" : null,
+    imported: input.imported ? "1" : null,
+    api_engine: input.api_engine ?? null,
     channel_id: input.channel_id ?? null,
   });
   return Number(res.lastInsertRowid);
@@ -126,4 +164,24 @@ export function updateAvatar(
 
 export function deleteAvatar(id: number): void {
   deleteStmt.run(id);
+}
+
+// isRenderableAvatar() lived here: a Stage-1 guard that made an Avatar V avatar
+// unselectable for runs while only the v2 renderer existed. Stage 2 renders Avatar V on
+// v3, so every avatar is renderable and the guard is gone. What replaced it is the live
+// eligibility check in /api/studio + resumeStudioPipeline — a stored api_engine says
+// what was CHOSEN, never that HeyGen still grants it.
+
+/**
+ * May we delete this avatar's asset from the operator's HeyGen account?
+ *
+ * Only for one we CREATED there (`imported` unset) — an imported row merely
+ * references an avatar the operator made themselves, and removing it from our
+ * library must never destroy their asset. Beyond provenance: we only ever create
+ * a deletable slot for the talking_photo engine, and only once it has a handle.
+ */
+export function ownsHeygenAsset(
+  avatar: Pick<Avatar, "imported" | "engine" | "heygen_id">
+): boolean {
+  return avatar.imported !== "1" && avatar.engine === "talking_photo" && !!avatar.heygen_id;
 }
