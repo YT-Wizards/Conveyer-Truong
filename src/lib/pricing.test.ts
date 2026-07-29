@@ -7,7 +7,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 const store = vi.hoisted(() => ({ values: {} as Record<string, string> }));
 vi.mock("./settings", () => ({ getSetting: (k: string) => store.values[k] ?? "" }));
 
-import { priceElevenlabs, priceGeminiTokens, priceKieImage, priceKieVeo, priceHeygen, priceLabs69Video } from "./pricing";
+import { priceElevenlabs, priceGeminiTokens, priceKieImage, priceKieVeo, priceHeygen, priceLabs69Video, priceGroqTranscription } from "./pricing";
 
 /** FX defaults to 1 so EUR == USD and the arithmetic is easy to assert. */
 function setRates(r: Record<string, string>) {
@@ -59,17 +59,30 @@ describe("priceKieImage / priceKieVeo", () => {
 
 describe("priceHeygen", () => {
   it("bills per minute from the manual rate", () => {
-    setRates({ COST_HEYGEN_TIER: "Custom", COST_HEYGEN_USD_PER_MIN: "1.90" });
+    setRates({ COST_HEYGEN_USD_PER_MIN: "1.90" });
     expect(priceHeygen(60).amountEur).toBeCloseTo(1.9, 6);
     expect(priceHeygen(30).amountEur).toBeCloseTo(0.95, 6);
   });
   it("falls back to 3.00/min (Avatar IV default) when the configured rate is non-numeric", () => {
-    setRates({ COST_HEYGEN_TIER: "Custom", COST_HEYGEN_USD_PER_MIN: "oops" });
+    setRates({ COST_HEYGEN_USD_PER_MIN: "oops" });
     expect(priceHeygen(60).amountEur).toBeCloseTo(3.0, 6);
   });
-  it("uses the Creator tier table (1.90/min)", () => {
-    setRates({ COST_HEYGEN_TIER: "Creator" });
-    expect(priceHeygen(60).amountEur).toBeCloseTo(1.9, 6);
+  it("bills the Unlimited engine at its own (cheaper) rate", () => {
+    setRates({ COST_HEYGEN_USD_PER_MIN: "3.00", COST_HEYGEN_UNLIMITED_USD_PER_MIN: "1.00" });
+    expect(priceHeygen(60, true).amountEur).toBeCloseTo(3.0, 6); // AvatarIV
+    expect(priceHeygen(60, false).amountEur).toBeCloseTo(1.0, 6); // Unlimited
+    expect(priceHeygen(60).amountEur).toBeCloseTo(3.0, 6); // defaults to Avatar IV
+  });
+  it("falls back to 1.00/min for Unlimited when the configured rate is non-numeric", () => {
+    setRates({ COST_HEYGEN_UNLIMITED_USD_PER_MIN: "oops" });
+    expect(priceHeygen(60, false).amountEur).toBeCloseTo(1.0, 6);
+  });
+  // HeyGen's API is pay-as-you-go: no subscription tier ever applies. The old
+  // Free/Creator/Team table modelled its WEB plans and used to override the engine rate.
+  it("has no subscription-tier override — the engine rate always wins", () => {
+    setRates({ COST_HEYGEN_USD_PER_MIN: "3.00", COST_HEYGEN_UNLIMITED_USD_PER_MIN: "1.00" });
+    expect(priceHeygen(60, true).amountEur).toBeCloseTo(3.0, 6);
+    expect(priceHeygen(60, false).amountEur).toBeCloseTo(1.0, 6);
   });
 });
 
@@ -79,5 +92,53 @@ describe("priceLabs69Video", () => {
     expect(priceLabs69Video(3).amountEur).toBe(0);
     setRates({ COST_LABS69_USD_PER_VIDEO: "0.50" });
     expect(priceLabs69Video(3).amountEur).toBeCloseTo(1.5, 6);
+  });
+});
+
+describe("priceGroqTranscription", () => {
+  it("bills per hour of AUDIO, not per call", () => {
+    setRates({ COST_GROQ_USD_PER_AUDIO_HOUR: "0.111" });
+    expect(priceGroqTranscription(3600).amountEur).toBeCloseTo(0.111, 6); // exactly one hour
+    expect(priceGroqTranscription(1800).amountEur).toBeCloseTo(0.0555, 6); // half an hour
+  });
+
+  it("meters the clip duration in seconds", () => {
+    setRates({ COST_GROQ_USD_PER_AUDIO_HOUR: "0.111" });
+    const p = priceGroqTranscription(125);
+    expect(p.units).toBe(125);
+    expect(p.unitLabel).toBe("audio-sec");
+    expect(p.estimated).toBe(true);
+  });
+
+  it("a typical 2-minute voiceover costs a fraction of a cent", () => {
+    // The real-world sanity check: this must never look like a meaningful line item.
+    setRates({ COST_GROQ_USD_PER_AUDIO_HOUR: "0.111" });
+    expect(priceGroqTranscription(120).amountEur).toBeLessThan(0.005);
+  });
+
+  it("falls back to the published rate only on a NON-NUMERIC value, per num() semantics", () => {
+    // num() treats an EMPTY setting as 0 (Number("") === 0, which is finite and >= 0), so an
+    // unset rate meters €0 — the same convention priceLabs69Video is asserted on above. In a
+    // real install the key is never empty: DEFAULTS seeds "0.111" on first boot, and
+    // seedDefaults backfills it into existing DBs because it only inserts MISSING keys.
+    setRates({});
+    expect(priceGroqTranscription(3600).amountEur).toBe(0);
+    // Garbage IS caught by the fallback (Number("x") is NaN → not finite).
+    setRates({ COST_GROQ_USD_PER_AUDIO_HOUR: "not-a-number" });
+    expect(priceGroqTranscription(3600).amountEur).toBeCloseTo(0.111, 6);
+    // A negative rate can never credit money back.
+    setRates({ COST_GROQ_USD_PER_AUDIO_HOUR: "-5" });
+    expect(priceGroqTranscription(3600).amountEur).toBeCloseTo(0.111, 6);
+  });
+
+  it("clamps negative durations to zero rather than crediting money back", () => {
+    setRates({ COST_GROQ_USD_PER_AUDIO_HOUR: "0.111" });
+    expect(priceGroqTranscription(-500).amountEur).toBe(0);
+    expect(priceGroqTranscription(-500).units).toBe(0);
+  });
+
+  it("honors a zero rate (operator on a free tier)", () => {
+    setRates({ COST_GROQ_USD_PER_AUDIO_HOUR: "0" });
+    expect(priceGroqTranscription(3600).amountEur).toBe(0);
   });
 });

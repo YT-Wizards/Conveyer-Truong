@@ -15,12 +15,16 @@ export const SETTING_KEYS = [
 
   // ── Optional / backup providers ───────────────────────────────────
   "ELEVENLABS_API_KEY",      // direct ElevenLabs (without 69labs)
-  "GROQ_API_KEY",            // Groq Whisper — word-level transcription for single-shot TTS mode
+  "GROQ_API_KEY",            // Groq Whisper — word-level transcription. One key, OR a POOL (one per line) rotated on rate-limit
+  "TRANSCRIBE_FALLBACK_BASE_URL", // OpenAI-compatible /audio/transcriptions gateway used when Groq is rate-limited or absent
+  "TRANSCRIBE_FALLBACK_API_KEY",  // key for the fallback transcription gateway
+  "TRANSCRIBE_FALLBACK_MODEL",    // whisper model name at the fallback gateway
   "PEXELS_API_KEY",          // Pexels — stock b-roll source for the AI+stock mix (one key per line for multiple)
-  "MINIMAX_API_KEY",         // MiniMax TTS (cheap high-quality alternative)
-  "MINIMAX_GROUP_ID",        // MiniMax Group ID (required in URL query param)
+  "MINIMAX_API_KEY",         // MiniMax TTS (cheap high-quality alternative) — or a gateway key (v98store) when MINIMAX_BASE_URL is set
+  "MINIMAX_BASE_URL",        // Gateway base URL (e.g. https://v98store.com). Empty = native api.minimax.io. Set → GroupId not needed
+  "MINIMAX_GROUP_ID",        // MiniMax Group ID (native mode only; goes in URL query param)
   "MINIMAX_VOICE_ID",        // MiniMax voice_id (cloned voice or stock voice)
-  "MINIMAX_MODEL",           // MiniMax model — speech-02-hd / speech-02-turbo
+  "MINIMAX_MODEL",           // MiniMax model — speech-2.8-hd / speech-2.8-turbo / speech-02-hd
   "REPLICATE_API_TOKEN",     // Replicate (Flux / Kling)
   "ANTHROPIC_API_KEY",       // Claude (alternative to Gemini)
   "OPENAI_API_KEY",          // OpenAI TTS / image backup
@@ -91,7 +95,7 @@ export const SETTING_KEYS = [
   "STOCK_FOOTAGE_MIN_DURATION",// seconds — skip stock stingers shorter than this
 
   // ── Avatar documentary mode ───────────────────────────────────────
-  "VOICEOVER_PROVIDER",        // elevenlabs (direct, word-timestamps) | genaipro | 69labs | heygen | minimax
+  "VOICEOVER_PROVIDER",        // elevenlabs (direct, word-timestamps) | genaipro | algrow | 69labs | heygen | minimax
   "ELEVENLABS_VOICE_ID",       // ElevenLabs narration voice_id (the script voiceover)
   "ELEVENLABS_MODEL",          // eleven_multilingual_v2 (default) | eleven_flash_v2_5
   "ELEVENLABS_RETRIES",        // retries for the voiceover call on TRANSIENT failures (500/503/429/timeout/network) before the run fails. Permanent 4xx (bad key/voice/quota) fail fast. attempts = retries + 1. 0 = one-shot. Default 3 (clamped 0–8).
@@ -99,7 +103,16 @@ export const SETTING_KEYS = [
   "GENAIPRO_API_KEY",          // GenAIPro Labs (ElevenLabs reseller) API key — async TTS task API
   "GENAIPRO_VOICE_ID",         // GenAIPro narration voice_id (from GET /labs/voices)
   "GENAIPRO_MODEL",            // ElevenLabs model name: eleven_multilingual_v2 (default) | eleven_turbo_v2_5 | eleven_flash_v2_5 | eleven_v3
+  "ALGROW_API_KEY",            // Algrow (algrow.online) API key — async TTS job API (Stealth voice cloning). Requires Professional/Ultimate plan.
+  "ALGROW_VOICE_ID",           // Algrow narration voice_id. For engine=stealth: a voice_id from GET /api/voices/stealth (incl. your clones). A channel profile's voice_id overrides this per channel.
+  "ALGROW_TTS_ENGINE",         // Algrow-side TTS engine: stealth (default, supports cloned voices) | elevenlabs | minimax
+  "ALGROW_STEALTH_MODEL",      // Stealth model tier: 1.5 (default, 1× chars) | 2.0 (best quality, bills 2× chars)
   "SECONDS_PER_VISUAL",        // seconds each image/clip stays on screen (default 4.5)
+  // Longest voiceover an operator may upload, in minutes. Groq caps ONE transcription
+  // request at 25 MB (~54 min of our downmix), but whisperWords segments longer audio and
+  // stitches the timings, so this is no longer a Whisper ceiling — it is a sanity brake on
+  // runaway cost/render time (a 5 h upload at 8 s/visual is ~2250 beats). Raise it freely.
+  "UPLOAD_MAX_MINUTES",
   "BEAT_MIN_SEC",              // shortest beat/scene (s): sentence ends earlier than this merge into the next beat (default 3)
   "BEAT_MAX_SEC",              // hard cap on a beat/scene (s): mid-sentence cut only here (default 10)
   "VIDEO_MIN_MOVING_FRAMES",   // reject a stock VIDEO clip with fewer distinct frames than this over the 8s probe (near-static → replaced by a moving clip / Ken-Burned still; default 8, 0 = accept any)
@@ -119,6 +132,7 @@ export const SETTING_KEYS = [
   "OPENVERSE_TOKEN",           // Optional Openverse bearer token for higher rate limits
   "GOOGLE_CSE_KEY",            // Google Programmable Search (Custom Search JSON API) key — web image search ("web" source)
   "GOOGLE_CSE_CX",             // Google Programmable Search engine id (cx) — must have Image search ON
+  "SERPHOUSE_API_KEY",         // SERPHouse (serphouse.com) bearer token — Bing image results ("serphouse" source)
   "AVATAR_BACKGROUND",         // HeyGen avatar background color (hex) + placeholder color
   "VISUAL_CONCURRENCY",        // parallel b-roll fetch/gen jobs (default 3)
   "AVATAR_CONCURRENCY",        // parallel HeyGen avatar-clip jobs (default 2)
@@ -126,12 +140,19 @@ export const SETTING_KEYS = [
   "YT_DLP_PATH",               // path to yt-dlp(.exe) if not on PATH
   "YT_DLP_CC_ONLY",            // DEPRECATED — CC gating removed; retained for backward compat but no longer read. Default "0".
 
-  // ── AI provider (kie.ai nano-banana/Veo, or 69labs Grok) ──────────
-  "AI_PROVIDER",               // kie | 69labs — engine for AI b-roll + avatar-from-text image
+  // ── AI provider (GPT Image, kie.ai nano-banana/Veo, or 69labs Grok) ──────────
+  "AI_PROVIDER",               // gpt (DEFAULT) | kie | 69labs | magnific — engine for AI b-roll + avatar-from-text image
+  // GPT Image — OpenAI-compatible /images/generations gateway (v98store). IMAGE-ONLY
+  // (no video model), so an AI beat is always a still + Ken Burns.
+  "GPT_IMAGE_API_KEY",         // Bearer key for the OpenAI-compatible gateway
+  "GPT_IMAGE_BASE_URL",        // gateway base URL (DEFAULT https://v98store.com/v1)
+  "GPT_IMAGE_MODEL",           // image model id (DEFAULT gpt-image-2)
+  "GPT_IMAGE_RETRIES",         // retries on transient failures before giving up. Default 3 (clamped 1–6).
   "KIE_API_KEY",               // kie.ai API key (nano-banana images, Veo video)
   "KIE_IMAGE_MODEL",           // kie.ai image model id (nano-banana)
   "KIE_VIDEO_MODEL",           // kie.ai video model id (Veo)
   "KIE_AI_MEDIA",              // image (force nano-banana stills — DEFAULT, Veo off) | video (force Veo) | auto (per-beat routing)
+  "FALLBACK_AI_MEDIA",         // What AI *fallback* (a real beat with no footage) may generate: image (DEFAULT, cheapest) | video | both. Does NOT touch normal AI mode.
   // Magnific AI — one more AI b-roll backend (Mystic image + Ken Burns, or Hailuo video).
   // Selectable as AI_PROVIDER=magnific; when ENABLED it also acts as a fallback for kie/69labs.
   "MAGNIFIC_API_KEY",          // Magnific AI API key (x-magnific-api-key)
@@ -213,11 +234,17 @@ export const SETTING_KEYS = [
   "COST_GEMINI_OUT_USD_PER_1M",
   "COST_GEMINI_LITE_IN_USD_PER_1M",
   "COST_GEMINI_LITE_OUT_USD_PER_1M",
+  // GPT Image — per generated image (incl. regens). gpt-image-2 list price.
+  "COST_GPT_IMAGE_USD",
   // kie.ai AI media. nano-banana = per generated image; Veo = per video-second.
   "COST_KIE_IMAGE_USD",
   "COST_KIE_VEO_USD_PER_SEC",
   // DEPRECATED (see COST_ELEVENLABS_USD_PER_1K_CHARS note). HeyGen per-minute rate.
   "COST_HEYGEN_USD_PER_MIN",
+  // HeyGen rate for the "Unlimited" motion engine (rendered WITHOUT use_avatar_iv_model).
+  "COST_HEYGEN_UNLIMITED_USD_PER_MIN",
+  // HeyGen rate for the Avatar V engine (v3). ESTIMATE — see DEFAULTS.
+  "COST_HEYGEN_AVATAR_V_USD_PER_MIN",
   // 69labs / Grok b-roll, per generated video. No public per-unit list price, so
   // default 0 (records the unit count but €0 amount) until the operator sets the
   // rate from their account. Fixes the old hardcoded €0 blind spot.
@@ -226,11 +253,23 @@ export const SETTING_KEYS = [
   // default 0 (unit count recorded, €0/estimated) until the operator sets a rate.
   "COST_MAGNIFIC_IMAGE_USD",
   "COST_MAGNIFIC_VIDEO_USD_PER_SEC",
-  // DEPRECATED subscription tier pickers — plan selection now lives solely in
+  // Groq Whisper transcription, $/hour of AUDIO (not wall-clock). Billed whenever we
+  // recover word timings from an mp3 we didn't get alignment for — i.e. every
+  // non-ElevenLabs voiceover provider. Public list price for whisper-large-v3.
+  "COST_GROQ_USD_PER_AUDIO_HOUR",
+  // Fallback transcription gateway, $/hour of AUDIO. Default is OpenAI's whisper-1
+  // list price ($0.006/min); adjust if your gateway charges differently.
+  "COST_TRANSCRIBE_FALLBACK_USD_PER_AUDIO_HOUR",
+  // Algrow TTS credits, $/1k characters. Package rates: Starter $0.006 / Creator
+  // $0.005 / Studio $0.0045 per 1k — set yours. Stealth 2.0 bills 2× characters
+  // upstream; the ledger meters script characters, so double this rate if you
+  // run stealth_model=2.0 permanently.
+  "COST_ALGROW_USD_PER_1K_CHARS",
+  // DEPRECATED subscription tier picker — plan selection now lives solely in
   // BILLING_PROFILES (chosen on the Costs page). Kept only so pricing.ts + existing
-  // DB rows keep resolving; removed from the Settings UI. No displayed number uses them.
+  // DB rows keep resolving; removed from the Settings UI. No displayed number uses it.
+  // (The HeyGen twin is gone: its API is pay-as-you-go, so no tier ever applied.)
   "COST_ELEVENLABS_TIER",
-  "COST_HEYGEN_TIER",
   // Per-provider billing profiles (JSON): which providers are on a subscription vs
   // pay-as-you-go, and the chosen plan / custom monthly fee. Drives the Cost page's
   // honest per-provider view. Not secret. See src/lib/billing.ts.
@@ -248,6 +287,8 @@ function isSecretKey(key: string): boolean {
 export type SettingKey = (typeof SETTING_KEYS)[number];
 
 const getStmt = db.prepare("SELECT value FROM settings WHERE key = ?");
+// Row count, read once at seedDefaults entry to tell a fresh DB from a pre-existing one.
+const settingsCountStmt = db.prepare("SELECT COUNT(*) AS n FROM settings");
 const upsertStmt = db.prepare(
   "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, datetime('now')) " +
     "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')"
@@ -299,11 +340,15 @@ export const DEFAULTS: Record<SettingKey, string> = {
   // Optional providers
   ELEVENLABS_API_KEY: "",
   GROQ_API_KEY: "",
+  TRANSCRIBE_FALLBACK_BASE_URL: "",
+  TRANSCRIBE_FALLBACK_API_KEY: "",
+  TRANSCRIBE_FALLBACK_MODEL: "whisper-1",
   PEXELS_API_KEY: "",
   MINIMAX_API_KEY: "",
+  MINIMAX_BASE_URL: "",
   MINIMAX_GROUP_ID: "",
   MINIMAX_VOICE_ID: "",
-  MINIMAX_MODEL: "speech-02-hd",
+  MINIMAX_MODEL: "speech-2.8-hd",
   REPLICATE_API_TOKEN: "",
   ANTHROPIC_API_KEY: "",
   OPENAI_API_KEY: "",
@@ -387,7 +432,12 @@ export const DEFAULTS: Record<SettingKey, string> = {
   GENAIPRO_API_KEY: "",
   GENAIPRO_VOICE_ID: "",
   GENAIPRO_MODEL: "eleven_multilingual_v2",
+  ALGROW_API_KEY: "",
+  ALGROW_VOICE_ID: "",
+  ALGROW_TTS_ENGINE: "stealth",
+  ALGROW_STEALTH_MODEL: "1.5",
   SECONDS_PER_VISUAL: "4.5",
+  UPLOAD_MAX_MINUTES: "300",
   BEAT_MIN_SEC: "3",
   BEAT_MAX_SEC: "10",
   VIDEO_MIN_MOVING_FRAMES: "8",
@@ -397,7 +447,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   AVATAR_SYNC_OFFSET_MS: "0",
   REAL_RATIO_PERCENT: "80", // keep in sync with the studio-pipeline fallback and docs/DESIGN.md (real:AI ≈ 80:20)
   VISUAL_MODE: "mix",
-  FOOTAGE_SOURCES: "youtube,pexels,pixabay,openverse,wikimedia,archive,web",
+  FOOTAGE_SOURCES: "youtube,pexels,pixabay,openverse,wikimedia,archive,web,serphouse",
   REAL_MATCH_THRESHOLD: "85",
   REAL_MEDIA: "auto",
   AI_MATCH_THRESHOLD: "75",
@@ -407,6 +457,7 @@ export const DEFAULTS: Record<SettingKey, string> = {
   OPENVERSE_TOKEN: "",
   GOOGLE_CSE_KEY: "",
   GOOGLE_CSE_CX: "",
+  SERPHOUSE_API_KEY: "",
   AVATAR_BACKGROUND: "",
   VISUAL_CONCURRENCY: "3",
   AVATAR_CONCURRENCY: "2",
@@ -414,12 +465,22 @@ export const DEFAULTS: Record<SettingKey, string> = {
   YT_DLP_PATH: "",
   YT_DLP_CC_ONLY: "0",
 
-  // AI provider
-  AI_PROVIDER: "kie",
+  // AI provider — GPT Image is the default engine for AI b-roll.
+  AI_PROVIDER: "gpt",
+  GPT_IMAGE_API_KEY: "",
+  GPT_IMAGE_BASE_URL: "https://v98store.com/v1",
+  GPT_IMAGE_MODEL: defaultAiModel("gpt", "image"), // = "gpt-image-2"
+  GPT_IMAGE_RETRIES: "3",
   KIE_API_KEY: "",
   KIE_IMAGE_MODEL: defaultAiModel("kie", "image"), // = "google/nano-banana"
   KIE_VIDEO_MODEL: defaultAiModel("kie", "video"), // = "veo3_fast"
   KIE_AI_MEDIA: "image",
+  // AI FALLBACK media — what a real beat with no findable footage may generate. NEW
+  // installs default to "image" (cheapest, and never an unexpected video bill); existing
+  // installs are migrated to "both" (their prior un-gated behaviour — see
+  // migrateFallbackAiMediaForExistingInstalls). Only "video"/"both" allow AI video on
+  // the fallback path; normal AI mode (a planned AI beat) is unaffected.
+  FALLBACK_AI_MEDIA: "image",
   MAGNIFIC_API_KEY: "",
   MAGNIFIC_ENABLED: "1",
   MAGNIFIC_IMAGE_MODEL: defaultAiModel("magnific", "image"), // = "realism"
@@ -487,27 +548,56 @@ export const DEFAULTS: Record<SettingKey, string> = {
   // gemini-3.1-flash-lite (vision/scoring): $0.25 in / $1.50 out per 1M.
   COST_GEMINI_LITE_IN_USD_PER_1M: "0.25",
   COST_GEMINI_LITE_OUT_USD_PER_1M: "1.50",
+  COST_GPT_IMAGE_USD: "0.01",
   COST_KIE_IMAGE_USD: "0.02",
   COST_KIE_VEO_USD_PER_SEC: "0.40",
-  // HeyGen default = $1.90/min — the Creator-tier list price (matches the tier
-  // table in pricing.ts). The old $1.50 under-stated avatar cost. Only applies on
-  // avatar beats; overridable per plan in Advanced settings.
+  // HeyGen Avatar IV, Photo Avatar @720p/1080p = $3.00/min (HeyGen's published API
+  // rate). This is what an avatar beat costs when use_avatar_iv_model is sent.
+  // Only applies on avatar beats; overridable in Advanced settings.
   COST_HEYGEN_USD_PER_MIN: "3.00",
+  // HeyGen's "Unlimited" motion engine (use_avatar_iv_model omitted) — the other
+  // engine their Photo Avatar docs list alongside AvatarIV. HeyGen publishes no
+  // explicit line item for it; their documented general rule is "$1 = 1 minute of
+  // generated avatar video in 720p or 1080p (standard generation)". Estimate —
+  // override if your invoice says otherwise.
+  COST_HEYGEN_UNLIMITED_USD_PER_MIN: "1.00",
+  // Avatar V (v3). Still an ESTIMATE, but now a measured one. HeyGen publishes an Avatar V
+  // rate only for Digital Twin ($0.0667/sec = $4.00/min); Avatar V on an ordinary photo
+  // avatar — which the live API renders, contradicting HeyGen's own docs — has no published
+  // price. Measured on 2026-07-17: three real avatar beats totalling 14.977s consumed 20
+  // plan credits = 80.1 credits/min. That is consistent with $4.00/min if a credit is worth
+  // $0.05 — but HeyGen's API exposes no credit→USD rate, so the conversion is NOT verified
+  // and this stays an estimate. Override it if your invoice says otherwise.
+  // Caveat: consumption rounds up per RENDER (a 1s probe clip cost 2 credits where the
+  // measured per-second rate predicts 1.3), so very short avatar beats cost more than this
+  // per-second model says. At typical beat lengths (~4-6s) the difference is small.
+  COST_HEYGEN_AVATAR_V_USD_PER_MIN: "4.00",
   // 69labs / Grok — default 0 until the operator sets their account rate.
   COST_LABS69_USD_PER_VIDEO: "0",
   COST_MAGNIFIC_IMAGE_USD: "0",
   COST_MAGNIFIC_VIDEO_USD_PER_SEC: "0",
+  // Groq whisper-large-v3 published list price: $0.111 per hour of audio. Unlike the
+  // 69labs/Magnific rates above this is a REAL public number, so it defaults to the
+  // real rate rather than 0 — a transcribed run shows honest (small) spend out of the box.
+  COST_GROQ_USD_PER_AUDIO_HOUR: "0.111",
+  COST_TRANSCRIBE_FALLBACK_USD_PER_AUDIO_HOUR: "0.36",
+  COST_ALGROW_USD_PER_1K_CHARS: "0.005",
   // ElevenLabs tier default = Creator → $0.22/1k (matches the manual default, so
-  // behavior is unchanged out of the box). HeyGen defaults to Custom = use the
-  // manual $/min field above ($1.50 estimate).
+  // behavior is unchanged out of the box). HeyGen has no tier: its API is pay-as-you-go,
+  // priced per engine from the COST_HEYGEN_*_USD_PER_MIN rates above.
   COST_ELEVENLABS_TIER: "Creator",
-  COST_HEYGEN_TIER: "Custom",
   BILLING_PROFILES: "{}",
   BILLING_CYCLE_START_DAY: "1",
 };
 
 /** Write defaults for any keys that aren't already in the DB. */
 export function seedDefaults() {
+  // Captured BEFORE the seed loop writes anything: a brand-new DB has an empty settings
+  // table here; a pre-existing install already has rows. This is the only reliable
+  // fresh-vs-existing signal, because after seeding both look identical — every
+  // value-based check (like the youtube migration's) would see the just-written default.
+  // migrateFallbackAiMediaForExistingInstalls needs it and nothing else does.
+  const preexistingInstall = (settingsCountStmt.get() as { n: number }).n > 0;
   for (const [k, v] of Object.entries(DEFAULTS)) {
     const row = getStmt.get(k) as { value: string } | undefined;
     if (!row) upsertStmt.run(k, v);
@@ -520,6 +610,60 @@ export function seedDefaults() {
   migrateRetiredGeminiModels();
   migrateHeygenAvatarIvRate();
   enableYoutubeDefaultOnce();
+  migrateFallbackAiMediaForExistingInstalls(preexistingInstall);
+  bumpUploadCapForChunkedWhisper();
+  enableSerphouseSourceOnce();
+}
+
+/**
+ * One-time migration: the upload cap was 50 min because Groq transcribes at most
+ * 25 MB (~54 min) per request. whisperWords now segments long audio and stitches
+ * the timings, so the old ceiling is gone; bump the exact legacy "50" to the new
+ * "300" default. A value the user chose themselves is left alone.
+ */
+function bumpUploadCapForChunkedWhisper() {
+  const flag = getStmt.get("_migration_upload_cap_300") as { value: string } | undefined;
+  if (flag?.value === "1") return;
+  const row = getStmt.get("UPLOAD_MAX_MINUTES") as { value: string } | undefined;
+  if (row && row.value.trim() === "50") {
+    upsertStmt.run("UPLOAD_MAX_MINUTES", "300");
+  }
+  upsertStmt.run("_migration_upload_cap_300", "1");
+}
+
+/**
+ * One-time migration: "serphouse" joined the footage sources (image search via
+ * SERPHouse), but updates never overwrite the already-seeded FOOTAGE_SOURCES CSV.
+ * Append it once so existing DBs pick the source up; it is inert until
+ * SERPHOUSE_API_KEY is set, so this cannot change behavior on its own.
+ */
+function enableSerphouseSourceOnce() {
+  const flag = getStmt.get("_migration_serphouse_source") as { value: string } | undefined;
+  if (flag?.value === "1") return;
+  const fs = getStmt.get("FOOTAGE_SOURCES") as { value: string } | undefined;
+  if (fs) {
+    const list = fs.value.split(/[,\n;]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (!list.includes("serphouse")) upsertStmt.run("FOOTAGE_SOURCES", [...list, "serphouse"].join(","));
+  }
+  upsertStmt.run("_migration_serphouse_source", "1");
+}
+
+/**
+ * One-time: AI fallback used to generate BOTH images and videos with no gate — and AI
+ * video is far pricier than AI images (a real operator was surprised by ~$40 of fallback
+ * video). New installs now default FALLBACK_AI_MEDIA to "image" (safe, cheap), but an
+ * EXISTING install must keep the behaviour it already had, so we set it to "both" here.
+ *
+ * `preexistingInstall` is the only thing that distinguishes the two: after seedDefaults,
+ * a fresh and an existing DB both hold "image" for this key (the seed loop just wrote it),
+ * so nothing about the key's own value could tell them apart. A fresh install (empty
+ * settings table at seed time) is left on the "image" default. Idempotent via the flag.
+ */
+function migrateFallbackAiMediaForExistingInstalls(preexistingInstall: boolean) {
+  const flag = getStmt.get("_migration_fallback_ai_media_v1") as { value: string } | undefined;
+  if (flag?.value === "1") return;
+  if (preexistingInstall) upsertStmt.run("FALLBACK_AI_MEDIA", "both");
+  upsertStmt.run("_migration_fallback_ai_media_v1", "1");
 }
 
 /**

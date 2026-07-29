@@ -64,22 +64,36 @@ function elevenlabsRatePer1k(): number {
   return num("COST_ELEVENLABS_USD_PER_1K_CHARS", 0.22);
 }
 
-// HeyGen: price varies by plan and avatar engine. Approximate list-price figures.
-// Default tier is "Custom", whose manual rate defaults to $3.00/min — the Avatar IV
-// (use_avatar_iv) rate our pipeline actually renders at. The operator can override
-// the rate (COST_HEYGEN_USD_PER_MIN) or pick a named tier in their dashboard.
-const HEYGEN_TIER_USD_PER_MIN: Record<string, number> = {
-  Free: 0,
-  Creator: 1.9,
-  Team: 3.0,
-};
+/**
+ * Per-minute rate for an avatar beat.
+ *
+ * HeyGen's API is pay-as-you-go — a prepaid USD wallet billed per second, with no
+ * subscription tier involved ("no plan, no subscription needed"). So the rate depends
+ * ONLY on which motion engine /v2/video/generate rendered with:
+ *   • AvatarIV  (use_avatar_iv_model: true) → $3.00/min  (Photo Avatar, 720p/1080p)
+ *   • Unlimited (flag omitted)              → $1.00/min  (estimate; see settings.ts)
+ * The old Free/Creator/Team tier table modelled HeyGen's WEB plans, which never applied
+ * to API usage — it is gone, along with COST_HEYGEN_TIER.
+ */
+/**
+ * The engines we bill for. Not an avatar type — the same avatar renders on any of
+ * these; only the rate differs.
+ *   • avatar_iv / unlimited → v2 (`/v2/video/generate`)
+ *   • avatar_v              → v3 (`/v3/videos`)
+ */
+export type HeygenEngine = "avatar_iv" | "unlimited" | "avatar_v";
 
-function heygenRatePerMin(): number {
-  const tier = getSetting("COST_HEYGEN_TIER").trim();
-  if (tier && tier !== "Custom" && tier in HEYGEN_TIER_USD_PER_MIN) return HEYGEN_TIER_USD_PER_MIN[tier];
-  // Fallback default = Avatar IV ($3.00/min). Only used when the rate setting is
-  // missing/blank/non-numeric; a configured value always wins (custom override).
-  return num("COST_HEYGEN_USD_PER_MIN", 3.0);
+function heygenRatePerMin(engine: HeygenEngine): number {
+  // Fallbacks only apply when the rate setting is missing/blank/non-numeric; a
+  // configured value always wins (custom override).
+  switch (engine) {
+    case "avatar_v":
+      return num("COST_HEYGEN_AVATAR_V_USD_PER_MIN", 4.0);
+    case "unlimited":
+      return num("COST_HEYGEN_UNLIMITED_USD_PER_MIN", 1.0);
+    default:
+      return num("COST_HEYGEN_USD_PER_MIN", 3.0);
+  }
 }
 
 /** ElevenLabs TTS — billed per character of synthesized text. */
@@ -89,14 +103,52 @@ export function priceElevenlabs(chars: number): PricedUsage {
 }
 
 /**
- * Gemini text/vision — billed per token. We read the REAL token counts from the
- * response's `usageMetadata`, so the only assumption is the per-token rate.
- * Vision image tokens are already included in promptTokenCount by the API, so
- * the same formula prices both text and vision calls correctly.
+ * Algrow TTS — billed per character against the account's prepaid TTS-credit
+ * packages ($0.006/$0.005/$0.0045 per 1k depending on package size). We meter
+ * SCRIPT characters; Stealth 2.0 bills 2× upstream, which the operator can
+ * reflect by doubling the rate setting.
+ */
+export function priceAlgrowTts(chars: number): PricedUsage {
+  const usd = (Math.max(0, chars) / 1000) * num("COST_ALGROW_USD_PER_1K_CHARS", 0.005);
+  return { amountEur: usdToEur(usd), units: chars, unitLabel: "chars", estimated: true };
+}
+
+/**
+ * Groq Whisper transcription — billed per HOUR OF AUDIO (not wall-clock time), so the
+ * meter is the clip's duration. Charged whenever we recover word timings from audio we
+ * have no alignment for: every non-ElevenLabs voiceover provider goes through it.
  *
- * The app uses two Gemini models at very different rates, so pricing is per
- * category: geminiText (planner/rerank) is priced at the gemini-3.5-flash rate,
- * geminiVision (frame/crop scoring) at the cheaper gemini-3.1-flash-lite rate.
+ * `estimated: true` matches every other recorder here — the rate is a published list
+ * price, but we compute the amount rather than read it back from Groq's billing API.
+ */
+export function priceGroqTranscription(audioSec: number): PricedUsage {
+  const sec = Math.max(0, audioSec);
+  const usd = (sec / 3600) * num("COST_GROQ_USD_PER_AUDIO_HOUR", 0.111);
+  return { amountEur: usdToEur(usd), units: sec, unitLabel: "audio-sec", estimated: true };
+}
+
+/**
+ * Fallback transcription gateway (OpenAI-compatible /audio/transcriptions) — same
+ * per-audio-hour metering as Groq, at the gateway's rate. Default is OpenAI's
+ * whisper-1 list price ($0.36/h).
+ */
+export function priceTranscribeFallback(audioSec: number): PricedUsage {
+  const sec = Math.max(0, audioSec);
+  const usd = (sec / 3600) * num("COST_TRANSCRIBE_FALLBACK_USD_PER_AUDIO_HOUR", 0.36);
+  return { amountEur: usdToEur(usd), units: sec, unitLabel: "audio-sec", estimated: true };
+}
+
+/**
+ * Gemini — billed per token. We read the REAL token counts from the response's
+ * `usageMetadata`, so the only assumption is the per-token rate. Vision image tokens
+ * are already included in promptTokenCount by the API, so one formula prices both.
+ *
+ * `category` selects the RATE, i.e. it names the MODEL the call runs on — NOT the
+ * payload's modality. Pick it from the model the call actually sends:
+ *   - geminiText   → SCENE_SPLIT_MODEL  (gemini-3.5-flash,      $1.50 in / $9.00 out per 1M)
+ *   - geminiVision → VISION_MATCH_MODEL (gemini-3.1-flash-lite, $0.25 in / $1.50 out per 1M)
+ * A text-payload call that runs on VISION_MATCH_MODEL (e.g. the YouTube title-rerank)
+ * therefore belongs to "geminiVision" — billing it as text overcharges it 6×.
  */
 export function priceGeminiTokens(
   promptTokens: number,
@@ -112,6 +164,12 @@ export function priceGeminiTokens(
 }
 
 /** kie.ai nano-banana — per generated image. */
+/** GPT Image — per generated image (regens included, they're billed the same). */
+export function priceGptImage(images: number): PricedUsage {
+  const usd = Math.max(0, images) * num("COST_GPT_IMAGE_USD", 0.01);
+  return { amountEur: usdToEur(usd), units: images, unitLabel: "images", estimated: true };
+}
+
 export function priceKieImage(images: number): PricedUsage {
   const usd = Math.max(0, images) * num("COST_KIE_IMAGE_USD", 0.02);
   return { amountEur: usdToEur(usd), units: images, unitLabel: "images", estimated: true };
@@ -123,10 +181,24 @@ export function priceKieVeo(seconds: number): PricedUsage {
   return { amountEur: usdToEur(usd), units: seconds, unitLabel: "video-sec", estimated: true };
 }
 
-/** HeyGen avatar render — per minute of generated clip. */
-export function priceHeygen(seconds: number): PricedUsage {
-  const usd = (Math.max(0, seconds) / 60) * heygenRatePerMin();
+/**
+ * HeyGen avatar render — per minute of generated clip, at the rate of the engine it
+ * rendered with. Same formula for all three; only the rate key differs.
+ */
+export function priceHeygenEngine(seconds: number, engine: HeygenEngine): PricedUsage {
+  const usd = (Math.max(0, seconds) / 60) * heygenRatePerMin(engine);
   return { amountEur: usdToEur(usd), units: seconds, unitLabel: "clip-sec", estimated: true };
+}
+
+/**
+ * The v2 (boolean) view of the same thing, kept EXACTLY as it was — an adapter over
+ * priceHeygenEngine, not a second pricing model. Avatar V is a third engine, which a
+ * boolean cannot express; rather than widen this signature (and every existing caller
+ * and test with it), v3 calls priceHeygenEngine directly. `useAvatarIv` still defaults
+ * to true so existing callers keep the Avatar IV rate they already priced at.
+ */
+export function priceHeygen(seconds: number, useAvatarIv = true): PricedUsage {
+  return priceHeygenEngine(seconds, useAvatarIv ? "avatar_iv" : "unlimited");
 }
 
 /**

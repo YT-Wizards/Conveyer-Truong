@@ -13,13 +13,19 @@ import db from "../db";
 import {
   type CostCategory,
   priceElevenlabs,
+  priceAlgrowTts,
+  priceGroqTranscription,
+  priceTranscribeFallback,
   priceGeminiTokens,
+  priceGptImage,
   priceKieImage,
   priceKieVeo,
   priceHeygen,
+  priceHeygenEngine,
   priceLabs69Video,
   priceMagnificImage,
   priceMagnificVideo,
+  type HeygenEngine,
 } from "../pricing";
 
 const insertCost = db.prepare(
@@ -54,6 +60,39 @@ export function recordElevenlabs(runId: string, chars: number): void {
 }
 
 /**
+ * Algrow TTS — billed per script character against prepaid TTS credits. Bucketed
+ * under "aiProviders" (a separate pay-as-you-go vendor, like Groq), not the
+ * ElevenLabs subscription bucket.
+ */
+export function recordAlgrowTts(runId: string, chars: number): void {
+  const p = priceAlgrowTts(chars);
+  record(runId, { provider: "algrow", category: "aiProviders", ...p });
+}
+
+/**
+ * Groq Whisper word-timing transcription, metered by the transcribed clip's DURATION.
+ *
+ * Bucketed under "aiProviders" rather than "elevenlabs": it is a separate pay-as-you-go
+ * vendor, and folding it into the ElevenLabs bucket would hide it — that bucket is treated
+ * read-side as amortized subscription usage, not real spend. `billing.ts` already declares
+ * groq as payg, so this euro flows into marginal/Variable cost with no read-side change.
+ */
+export function recordGroqTranscription(runId: string, audioSec: number): void {
+  const p = priceGroqTranscription(audioSec);
+  record(runId, { provider: "groq", category: "aiProviders", ...p });
+}
+
+/**
+ * Fallback transcription gateway — the OpenAI-compatible endpoint used for chunks
+ * Groq couldn't take (rate limit) or when no Groq key is set. Same bucket as Groq:
+ * a pay-as-you-go vendor whose spend must stay visible.
+ */
+export function recordTranscribeFallback(runId: string, audioSec: number): void {
+  const p = priceTranscribeFallback(audioSec);
+  record(runId, { provider: "whisper-fallback", category: "aiProviders", ...p });
+}
+
+/**
  * Gemini text or vision. `category` picks the bucket ("geminiText" for
  * planner/rerank, "geminiVision" for frame/crop scoring). Token counts come
  * straight from the response's usageMetadata. `model` is recorded as the
@@ -77,6 +116,11 @@ export function recordGemini(
   });
 }
 
+export function recordGptImage(runId: string, images = 1): void {
+  const p = priceGptImage(images);
+  record(runId, { provider: "gpt-image", category: "aiProviders", ...p });
+}
+
 export function recordKieImage(runId: string, images = 1): void {
   const p = priceKieImage(images);
   record(runId, { provider: "kie:nano-banana", category: "aiProviders", ...p });
@@ -87,9 +131,15 @@ export function recordKieVeo(runId: string, seconds: number): void {
   record(runId, { provider: "kie:veo", category: "aiProviders", ...p });
 }
 
-export function recordHeygen(runId: string, seconds: number): void {
-  const p = priceHeygen(seconds);
+/** Bill an avatar beat at the rate of the engine that actually rendered it. */
+export function recordHeygenEngine(runId: string, seconds: number, engine: HeygenEngine): void {
+  const p = priceHeygenEngine(seconds, engine);
   record(runId, { provider: "heygen", category: "aiProviders", ...p });
+}
+
+/** Unchanged boolean view for the v2 engines — an adapter, not a second model. */
+export function recordHeygen(runId: string, seconds: number, useAvatarIv = true): void {
+  recordHeygenEngine(runId, seconds, useAvatarIv ? "avatar_iv" : "unlimited");
 }
 
 export function recordLabs69(runId: string, videos = 1): void {

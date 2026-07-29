@@ -1,7 +1,12 @@
 /**
  * Cost billing model — interprets metered usage through each provider's REAL
  * billing model so the /costs page stops showing a misleading amortized per-unit
- * number for subscription providers (ElevenLabs, HeyGen).
+ * number for subscription providers (ElevenLabs).
+ *
+ * HeyGen is NOT here: its API is pay-as-you-go (a prepaid USD wallet billed per
+ * second — "no plan, no subscription needed"), so its metered euro is real spend and
+ * flows through pricing.ts → marginal/Variable like any other payg provider. The
+ * Creator/Pro/Business tiers are HeyGen's WEB plans and never applied to API usage.
  *
  * pricing.ts still meters pay-as-you-go providers per unit (that estimate is
  * honest). This layer adds: (1) auto-detect which providers a user has (from
@@ -27,7 +32,8 @@ export interface CostProviderMeta {
 /**
  * Cost-relevant providers + the setting holding their API key (drives auto-detect).
  * apiKeySetting values mirror providers.ts / settings.ts. Providers we don't meter
- * a cost for yet (minimax/groq/genaipro) are still listed so the UI can show them.
+ * a cost for yet (minimax/genaipro) are still listed so the UI can show them.
+ * (groq IS metered now — recordGroqTranscription, priced per hour of audio.)
  */
 export const COST_PROVIDERS: CostProviderMeta[] = [
   { id: "elevenlabs", label: "ElevenLabs", apiKeySetting: "ELEVENLABS_API_KEY", billingType: "subscription" },
@@ -39,11 +45,12 @@ export const COST_PROVIDERS: CostProviderMeta[] = [
   { id: "minimax", label: "MiniMax", apiKeySetting: "MINIMAX_API_KEY", billingType: "payg" },
   { id: "groq", label: "Groq", apiKeySetting: "GROQ_API_KEY", billingType: "payg" },
   { id: "genaipro", label: "GenAIPro", apiKeySetting: "GENAIPRO_API_KEY", billingType: "payg" },
+  { id: "algrow", label: "Algrow", apiKeySetting: "ALGROW_API_KEY", billingType: "payg" },
   { id: "pexels", label: "Pexels", apiKeySetting: "PEXELS_API_KEY", billingType: "free" },
   { id: "pixabay", label: "Pixabay", apiKeySetting: "PIXABAY_API_KEY", billingType: "free" },
 ];
 
-export type SubProviderId = "elevenlabs" | "heygen";
+export type SubProviderId = "elevenlabs";
 
 export interface SubPlan {
   id: string;
@@ -56,16 +63,13 @@ export interface SubMeta {
   plans: SubPlan[];
   /** USD per quota-credit past the included quota (overage / buy-more-credits). */
   overageUsdPerCredit: number;
-  /** HeyGen only — credits consumed per minute of avatar video (approx). */
-  creditsPerMinute?: number;
 }
 
 /**
  * Public subscription tiers (2026 list prices — approximations for estimation).
- * ElevenLabs credits ≈ characters (Flash/Turbo = 0.5 credit/char). HeyGen quota is
- * credits, consumed per minute of avatar video. The user can pick "Custom" to enter
- * their own monthly fee + quota. Rollover (ElevenLabs 2-month) is not modelled —
- * quota resets each calendar month.
+ * ElevenLabs credits ≈ characters (Flash/Turbo = 0.5 credit/char). The user can pick
+ * "Custom" to enter their own monthly fee + quota. Rollover (ElevenLabs 2-month) is
+ * not modelled — quota resets each calendar month.
  */
 export const SUB_META: Record<SubProviderId, SubMeta> = {
   elevenlabs: {
@@ -80,21 +84,10 @@ export const SUB_META: Record<SubProviderId, SubMeta> = {
     ],
     overageUsdPerCredit: 0.00022, // ≈ Creator effective ($22 / 100k)
   },
-  heygen: {
-    quotaLabel: "credits",
-    plans: [
-      { id: "Free", monthlyUsd: 0, quotaCredits: 0 },
-      { id: "Creator", monthlyUsd: 29, quotaCredits: 200 },
-      { id: "Pro", monthlyUsd: 49, quotaCredits: 1_000 },
-      { id: "Business", monthlyUsd: 149, quotaCredits: 5_000 },
-    ],
-    overageUsdPerCredit: 0.05, // buy-more-credits rate
-    creditsPerMinute: 20, // Avatar IV approx
-  },
 };
 
 export function isSubProvider(id: string): id is SubProviderId {
-  return id === "elevenlabs" || id === "heygen";
+  return id === "elevenlabs";
 }
 
 // ── Billing period (one shared clock for the whole Cost page) ──
@@ -224,11 +217,6 @@ export function elevenlabsIsFlash(): boolean {
 /** ElevenLabs: recorded chars → credits. Flash/Turbo bill 0.5 credit/char. */
 export function elevenlabsCharsToCredits(chars: number, flash: boolean): number {
   return Math.max(0, chars) * (flash ? 0.5 : 1);
-}
-
-/** HeyGen: recorded clip-seconds → credits via credits/minute. */
-export function heygenSecondsToCredits(seconds: number, creditsPerMinute: number): number {
-  return (Math.max(0, seconds) / 60) * Math.max(0, creditsPerMinute);
 }
 
 /**

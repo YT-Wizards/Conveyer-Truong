@@ -144,12 +144,21 @@ let crashing = false;
  * Exiting on these would restart the whole server every time a browser closes a
  * video tab. These are framework/transport noise, never a pipeline fault, so we
  * log and keep serving. Genuine faults fall through to the crash path.
+ *
+ * Same story for undici (Node's fetch): an idle keep-alive socket timing out can
+ * surface as an unhandled "InformationalError: socket idle timeout"
+ * (UND_ERR_INFO) with no listener attached — undici uses it internally to reap
+ * pooled connections, it is not tied to any in-flight request. Any request that
+ * WAS on that socket gets its own rejection through its own promise, which the
+ * pipeline's try/catch already owns. Exiting here aborted a healthy mid-render
+ * run (2026-07-27, run 700ad2d3) over a connection-pool housekeeping event.
  */
 export function isBenignFrameworkError(err: unknown): boolean {
   const code = (err as NodeJS.ErrnoException | undefined)?.code;
   if (code === "ERR_INVALID_STATE") return true; // controller/stream already closed
+  if (code === "UND_ERR_INFO") return true; // undici informational (e.g. socket idle timeout)
   const msg = err instanceof Error ? err.message : String(err ?? "");
-  return /Controller is already closed|Invalid state/i.test(msg);
+  return /Controller is already closed|Invalid state|socket idle timeout/i.test(msg);
 }
 
 function onUncaughtException(err: unknown): void {

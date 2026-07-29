@@ -28,9 +28,19 @@ presenter, real internet footage).
 
 ## HeyGen API — confirmed facts (research 2026-06-08)
 
-Auth header on every call: `X-Api-Key: <HEYGEN_API_KEY>` (case-insensitive).
+> **Scope note (2026-07-17).** This section documents the **v1/v2** surface, which is
+> what Avatar IV and Legacy render on and is still accurate for them. It is no longer
+> the whole picture: **Avatar V renders on v3 (`POST /v3/videos`)**, a different request
+> model that shares nothing with the `character`/`voice`/`video_inputs` shape below and
+> rejects unknown fields outright. The v3 contract is documented in **CLAUDE.md**
+> ("Rendering Avatar V") rather than duplicated here, because it was established by
+> probing the live API — HeyGen's published docs are wrong about Avatar V — and one
+> copy of a hard-won fact is easier to keep true than two.
+
+Auth header on every call: `X-Api-Key: <HEYGEN_API_KEY>` (case-insensitive) — the same
+for v1, v2 and v3.
 Two API generations coexist; **v1/v2 is fully supported through 2026-10-31** and
-matches the `character`/`voice`/`video_inputs` shape — we build on v1/v2.
+matches the `character`/`voice`/`video_inputs` shape — Avatar IV and Legacy build on it.
 
 ### Asset upload (raw binary, NOT multipart)
 - `POST https://upload.heygen.com/v1/asset`
@@ -127,8 +137,8 @@ Pre-upscale large to kill zoompan integer-rounding jitter:
 ## Faceless Video Generator pipeline (new — `studio-pipeline.ts`)
 
 ```
-script + chosen avatar + visual mode (ai|real|mix) + seconds-per-visual + avatar %  ->
- 1. ElevenLabs synthesizes the whole script -> voiceover.mp3 + word timestamps (alignment)
+(script | uploaded voiceover) + chosen avatar + visual mode (ai|real|mix) + seconds-per-visual + avatar %  ->
+ 1. narration -> voiceover.mp3 + word timings   (script: ElevenLabs alignment | upload: Groq Whisper)
  2. Beats: group words into ~seconds-per-visual chunks (respect sentence ends) -> timed beats
  3. Gemini plans each beat: layout avatar|broll|split + a short visual query; ~avatar% beats = avatar
  4. Source per visual beat: real (Pexels/Pixabay/Openverse/Wikimedia) or AI (69labs/image), per ai/real ratio
@@ -139,6 +149,45 @@ script + chosen avatar + visual mode (ai|real|mix) + seconds-per-visual + avatar
 ```
 The avatar is generated PER avatar-beat (only ~15% of beats), driven by that
 beat's audio slice — cheaper than rendering the avatar over the whole script.
+
+Step 1 is the only step that knows where the narration came from; steps 2–6 consume
+the `Voiceover` object and are shared verbatim. See "Uploaded voiceover" below.
+
+---
+
+## Uploaded voiceover (measured 2026-07-22 — supersedes the earlier plan)
+
+An operator may supply a finished narration instead of a script. Design detail and
+invariants live in `CLAUDE.md` ("Upload voiceover"); this section records what was
+**measured**, because two planning assumptions turned out to be wrong.
+
+### Groq Whisper (`whisper-large-v3`) — verified against the live API
+
+`POST https://api.groq.com/openai/v1/audio/transcriptions`, multipart, `model=whisper-large-v3`,
+`response_format=verbose_json`, `timestamp_granularities[]=word` → `words[] {word, start, end}`
+(seconds). Input is downmixed to mono/16 kHz/64 kbps mp3 first (~8 kB/s).
+
+- **25 MB request limit** ⇒ ~54 min of that downmix. This, not UX, sets
+  `UPLOAD_MAX_MINUTES` (50, leaving margin). Past ~54 min Whisper fails outright.
+- **Whisper returns PUNCTUATED tokens** — `"seal,"`, `"nods."`. The plan assumed it
+  returned bare words and budgeted a punctuation-restoration stage to keep the
+  sentence-aware beat planner working. **That stage was unnecessary and never built.**
+  Measured on a real transcript: 8.33% of tokens end a sentence vs 8.83% for the same
+  script through ElevenLabs; sd of word duration 238 ms (genuinely varying); token
+  accuracy 99.0%.
+- Cost ~$0.111 per audio-hour ⇒ ~$0.006 for a 3-minute video.
+
+### The defect this uncovered (fixed by configuring the key)
+
+`alignWords` falls back to `proportionalWords()` when `GROQ_API_KEY` is unset — evenly
+spaced, fabricated timings. **All 34 non-ElevenLabs runs in the DB had been using it**
+(sd 0.4 ms across word durations, only 2 distinct values — the signature of fabrication),
+so every one of those videos had visuals drifting against the narration.
+
+Upload mode therefore **refuses to run without a Groq key** and **throws on zero
+transcribed words** rather than reaching that fallback: an uploaded file has no script to
+time against, so a fabricated timeline would be the only alternative — and a silently
+desynced video is worse than a failed run.
 
 ---
 

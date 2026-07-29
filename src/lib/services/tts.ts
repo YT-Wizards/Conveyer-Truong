@@ -7,6 +7,7 @@ import type { Scene } from "./scene-split";
 import { createTtsJob, pollJob, downloadJob } from "./labs69";
 import { probeDurationSafe } from "./video-assemble";
 import { isVoiceRejection, classifyVoiceError } from "./elevenlabs-voices";
+import { recordAlgrowTts } from "./cost-ledger";
 
 export interface TtsResult {
   /** Path to the mp3 file. */
@@ -39,6 +40,8 @@ async function dispatchTts(
     await minimaxTts(runId, text, outPath, options.voiceOverride, options.speedOverride);
   } else if (provider === "genaipro") {
     await genaiproTts(runId, text, outPath, options.voiceOverride, options.speedOverride);
+  } else if (provider === "algrow") {
+    await algrowTts(runId, text, outPath, options.voiceOverride, options.speedOverride);
   } else {
     throw new Error(`Unknown TTS provider: ${provider}`);
   }
@@ -105,7 +108,15 @@ export async function synthesizeFullScript(
   // concat the mp3s with ffmpeg. The voice stays the same across chunks
   // (same voice_id), so the perceived intonation arcs are merely 4-5 instead
   // of N-scenes — still vastly more fluid than per-scene TTS.
-  const MAX_CHARS = 4500;
+  // Algrow accepts far bigger scripts per job (Stealth: 45k chars on Professional,
+  // auto-chunked upstream at ~1.9k boundaries), so one job covers most scripts —
+  // fewer jobs also means fewer hits on its 30 RPM / concurrent-job caps.
+  // MiniMax chunks smaller than the others: its call is SYNCHRONOUS, and Node's
+  // fetch aborts after 300s without response headers ("fetch failed"). A 4351-char
+  // single call was observed to blow that deadline through the v98store gateway;
+  // ~2k chars (~2 min of audio) completes with wide margin.
+  const MAX_CHARS =
+    provider === "algrow" ? 40_000 : provider === "minimax" ? 2000 : 4500;
   if (text.length > MAX_CHARS) {
     const sentences = text.match(/[^.!?]+[.!?]+\s*/g) ?? [text];
     const chunks: string[] = [];
@@ -409,9 +420,22 @@ async function elevenLabs(text: string, outPath: string) {
 }
 
 /**
- * MiniMax T2A v2 — cheap, high-quality TTS provider.
+ * MiniMax T2A v2 — cheap, high-quality TTS provider (excellent voice cloning).
  *
- * Endpoint: POST https://api.minimax.io/v1/t2a_v2?GroupId={group_id}
+ * Two transports, chosen by MINIMAX_BASE_URL:
+ *   • NATIVE (MINIMAX_BASE_URL empty, the default):
+ *       POST https://api.minimax.io/v1/t2a_v2?GroupId={group_id}
+ *       Auth is a real MiniMax key; MINIMAX_GROUP_ID is REQUIRED (URL query).
+ *   • GATEWAY (MINIMAX_BASE_URL set, e.g. https://v98store.com):
+ *       POST {base}/minimax/v1/t2a_v2   — NO GroupId (the gateway injects
+ *       MiniMax credentials), auth is the gateway key. Verified 2026-07-27:
+ *       the gateway proxies MiniMax's native T2A verbatim — same request body,
+ *       same `{ data: { audio: "<hex>" }, base_resp }` response.
+ *
+ * Both share ONE request body + response decode below; only the URL and the
+ * GroupId requirement differ. A trailing `/` or `/v1` on the base is stripped so
+ * both `https://v98store.com` and `https://v98store.com/v1` resolve correctly.
+ *
  *   Headers: Authorization: Bearer {api_key}, Content-Type: application/json
  *   Body: { model, text, voice_setting: { voice_id, speed, vol, pitch },
  *           audio_setting: { sample_rate, bitrate, format } }
@@ -432,8 +456,20 @@ async function minimaxTts(
 ) {
   const apiKey = getSetting("MINIMAX_API_KEY");
   if (!apiKey) throw new Error("MINIMAX_API_KEY is not set — paste it in /settings");
+
+  // Gateway (e.g. v98store) vs native MiniMax. A non-empty MINIMAX_BASE_URL routes
+  // through the gateway's `/minimax/v1/t2a_v2` proxy (no GroupId); empty = native
+  // api.minimax.io (GroupId required). Strip a trailing `/` or `/v1` so both
+  // `https://v98store.com` and `https://v98store.com/v1` work.
+  const gatewayBase = (getSetting("MINIMAX_BASE_URL") || "")
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/v1$/i, "");
   const groupId = getSetting("MINIMAX_GROUP_ID");
-  if (!groupId) throw new Error("MINIMAX_GROUP_ID is not set — paste it in /settings");
+  if (!gatewayBase && !groupId)
+    throw new Error(
+      "MINIMAX_GROUP_ID is not set — paste it in /settings (or set MINIMAX_BASE_URL to use a gateway like v98store)"
+    );
   const voiceId =
     voiceOverride && voiceOverride.trim().length > 0
       ? voiceOverride.trim()
@@ -450,7 +486,9 @@ async function minimaxTts(
     ? Math.max(0.5, Math.min(2.0, speedSetting))
     : 1.0;
 
-  const url = `https://api.minimax.io/v1/t2a_v2?GroupId=${encodeURIComponent(groupId)}`;
+  const url = gatewayBase
+    ? `${gatewayBase}/minimax/v1/t2a_v2`
+    : `https://api.minimax.io/v1/t2a_v2?GroupId=${encodeURIComponent(groupId)}`;
   const body = {
     model,
     text,
@@ -478,14 +516,29 @@ async function minimaxTts(
   let lastErr: string = "";
 
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-    const resp = await fetch(url, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-    });
+    let resp: Response;
+    try {
+      resp = await fetch(url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+    } catch (e) {
+      // Network-level failure ("fetch failed"): connection reset, DNS, the
+      // machine sleeping mid-request, or Node's 300s no-response deadline.
+      // These are transient — retry instead of crashing the run.
+      lastErr = `MiniMax TTS network error: ${e instanceof Error ? (e.cause instanceof Error ? e.cause.message : e.message) : String(e)}`;
+      if (attempt < MAX_RETRIES) {
+        const waitMs = Math.min(30_000 * attempt, 120_000);
+        log(runId, "warn", `${lastErr} — waiting ${Math.round(waitMs / 1000)}s then retrying (${attempt}/${MAX_RETRIES})`, { stage: "tts" });
+        await new Promise((r) => setTimeout(r, waitMs));
+        continue;
+      }
+      throw new Error(lastErr);
+    }
 
     if (!resp.ok) {
       const errBody = await resp.text();
@@ -663,6 +716,142 @@ async function genaiproTts(
   const buf = Buffer.from(await audioResp.arrayBuffer());
   fs.writeFileSync(outPath, buf);
   log(runId, "debug", `GenAIPro TTS (${buf.length} bytes, voice=${voiceId.slice(0, 8)}…)`, { stage: "tts" });
+}
+
+/**
+ * Algrow TTS (algrow.online) — async job API with Stealth voice cloning.
+ *
+ * Flow mirrors GenAIPro's create→poll→download shape:
+ *   1. POST /api/generate-simple (multipart form) → { job_id }
+ *   2. GET  /api/job-status/{job_id} → poll every 2.5s until "completed"/"failed";
+ *      completion carries `audio_url` (permanent CDN mp3)
+ *   3. download audio_url to outPath
+ *
+ * The Algrow-side engine is a SECOND axis (ALGROW_TTS_ENGINE): `stealth` (default —
+ * the only engine that serves the operator's cloned Stealth voices), `elevenlabs`
+ * (reseller; reuses the shared TTS_* fine-tuning) or `minimax`. Per the docs each
+ * engine reads a disjoint parameter set, so we only send what the chosen engine uses.
+ * No word timestamps are returned; the voiceover lane recovers them via Groq
+ * Whisper / proportional split, same as every other non-ElevenLabs provider.
+ *
+ * voiceOverride: per-channel voice_id from the channel profile (wins over the
+ * global ALGROW_VOICE_ID setting) — one cloned voice per channel.
+ */
+async function algrowTts(
+  runId: string,
+  text: string,
+  outPath: string,
+  voiceOverride?: string | null,
+  speedOverride?: number | null
+) {
+  const apiKey = getSetting("ALGROW_API_KEY");
+  if (!apiKey) throw new Error("ALGROW_API_KEY is not set — paste it in /settings (Algrow dashboard → Settings → API Keys)");
+  const voiceId =
+    voiceOverride && voiceOverride.trim().length > 0
+      ? voiceOverride.trim()
+      : getSetting("ALGROW_VOICE_ID");
+  if (!voiceId)
+    throw new Error(
+      "No Algrow voice_id available — set ALGROW_VOICE_ID in /settings (a Stealth voice_id, e.g. one of your clones), or add a voice_id to the channel profile"
+    );
+  const engineRaw = (getSetting("ALGROW_TTS_ENGINE") || "stealth").toLowerCase();
+  const engine = engineRaw === "elevenlabs" || engineRaw === "minimax" ? engineRaw : "stealth";
+
+  const BASE = "https://api.algrow.online";
+  const authHeader = { Authorization: `Bearer ${apiKey}` };
+  const speed = speedOverride ?? parseFloatOr(getSetting("TTS_SPEED"), NaN);
+
+  const fd = new FormData();
+  fd.append("script", text);
+  fd.append("voice_id", voiceId);
+  fd.append("provider", engine);
+  if (engine === "stealth") {
+    const stealthModel = getSetting("ALGROW_STEALTH_MODEL").trim();
+    if (stealthModel === "2.0") fd.append("stealth_model", "2.0");
+    if (!Number.isNaN(speed)) fd.append("speaking_rate", String(clamp(speed, 0.5, 2.0)));
+  } else if (engine === "elevenlabs") {
+    // Reuses the shared TTS_* fine-tuning, same knobs as the other ElevenLabs paths.
+    const model = getSetting("TTS_MODEL").trim();
+    if (model) fd.append("model_id", model);
+    const stability = parseFloatOr(getSetting("TTS_STABILITY"), NaN);
+    if (!Number.isNaN(stability)) fd.append("stability", String(clamp(stability, 0, 1)));
+    const similarity = parseFloatOr(getSetting("TTS_SIMILARITY_BOOST"), NaN);
+    if (!Number.isNaN(similarity)) fd.append("similarity_boost", String(clamp(similarity, 0, 1)));
+    const style = parseFloatOr(getSetting("TTS_STYLE"), NaN);
+    if (!Number.isNaN(style)) fd.append("style", String(clamp(style, 0, 1)));
+    if (!Number.isNaN(speed)) fd.append("speed", String(clamp(speed, 0.7, 1.2)));
+  } else {
+    // minimax: cloned-on-Algrow voices only; min 200 chars enforced upstream.
+    if (!Number.isNaN(speed)) fd.append("speed", String(clamp(speed, 0.5, 2.0)));
+  }
+
+  // 1) Submit the job. 429 = per-minute rate cap or the plan's concurrent-job cap —
+  // both clear on their own, so wait and resubmit instead of failing the run.
+  const CREATE_RETRIES = 6;
+  let jobId: string | undefined;
+  for (let attempt = 1; ; attempt++) {
+    const createResp = await fetch(`${BASE}/api/generate-simple`, { method: "POST", headers: authHeader, body: fd });
+    if (createResp.status === 429 && attempt <= CREATE_RETRIES) {
+      const waitMs = Math.min(20_000 * attempt, 60_000);
+      log(runId, "warn", `Algrow 429 (rate/concurrency cap) — waiting ${Math.round(waitMs / 1000)}s then retrying (${attempt}/${CREATE_RETRIES})`, { stage: "tts" });
+      await new Promise((r) => setTimeout(r, waitMs));
+      continue;
+    }
+    if (!createResp.ok) {
+      throw new Error(`Algrow create ${createResp.status}: ${(await createResp.text()).slice(0, 300)}`);
+    }
+    const created = (await createResp.json()) as { job_id?: string };
+    jobId = created.job_id;
+    if (!jobId) throw new Error(`Algrow create returned no job_id. Payload: ${JSON.stringify(created).slice(0, 300)}`);
+    break;
+  }
+  log(runId, "debug", `Algrow TTS job ${jobId.slice(0, 8)}… (${engine}/${voiceId.slice(0, 24)})`, { stage: "tts" });
+
+  // 2) Poll until completed (docs: every 2–3s; typical 3–15s, big scripts longer).
+  // 30-min ceiling: a measured MiniMax-clone job took ~10 min for a 290-char clip
+  // (first-use activation), so the docs' typical time can't be trusted as a bound.
+  const POLL_INTERVAL_MS = 2500;
+  const POLL_MAX_MS = 30 * 60 * 1000;
+  const start = Date.now();
+  let audioUrl: string | undefined;
+  while (true) {
+    await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
+    const pollResp = await fetch(`${BASE}/api/job-status/${encodeURIComponent(jobId)}`, { headers: authHeader });
+    if (!pollResp.ok) {
+      if (pollResp.status === 429) continue; // transient — keep polling
+      throw new Error(`Algrow poll ${pollResp.status}: ${(await pollResp.text()).slice(0, 200)}`);
+    }
+    const j = (await pollResp.json()) as {
+      status?: string;
+      audio_url?: string;
+      error?: string;
+      error_message?: string;
+    };
+    const status = (j.status ?? "").toLowerCase();
+    if (status === "completed") {
+      audioUrl = j.audio_url;
+      if (!audioUrl) throw new Error(`Algrow job completed but returned no audio_url. Payload: ${JSON.stringify(j).slice(0, 300)}`);
+      break;
+    }
+    if (status === "failed") {
+      throw new Error(`Algrow TTS job ${jobId} failed: ${j.error_message ?? j.error ?? "unknown error"}`);
+    }
+    if (Date.now() - start > POLL_MAX_MS) {
+      throw new Error(`Algrow TTS job ${jobId} exceeded ${POLL_MAX_MS / 1000}s polling timeout`);
+    }
+  }
+
+  // 3) Download the finished mp3.
+  const audioResp = await fetch(audioUrl, { redirect: "follow" });
+  if (!audioResp.ok) {
+    throw new Error(`Algrow download failed: ${audioResp.status} ${audioResp.statusText}`);
+  }
+  const buf = Buffer.from(await audioResp.arrayBuffer());
+  fs.writeFileSync(outPath, buf);
+  // Cost Monitoring — Algrow deducts TTS credits only after successful completion,
+  // so meter here (after the job finished), by script characters.
+  recordAlgrowTts(runId, text.length);
+  log(runId, "debug", `Algrow TTS (${buf.length} bytes, ${engine}, voice=${voiceId.slice(0, 24)})`, { stage: "tts" });
 }
 
 async function openaiTts(text: string, outPath: string) {

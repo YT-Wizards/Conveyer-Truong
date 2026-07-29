@@ -32,9 +32,9 @@ beforeAll(async () => {
   setSetting("COST_GEMINI_LITE_OUT_USD_PER_1M", "1.50");
   setSetting("COST_KIE_IMAGE_USD", "0.02");
   setSetting("COST_KIE_VEO_USD_PER_SEC", "0.40");
-  setSetting("COST_HEYGEN_TIER", "Custom");
   setSetting("COST_HEYGEN_USD_PER_MIN", "1.90");
   setSetting("COST_LABS69_USD_PER_VIDEO", "0.50");
+  setSetting("COST_GROQ_USD_PER_AUDIO_HOUR", "3.60"); // = $0.001/audio-sec → easy arithmetic
 
   ledger = await import("./services/cost-ledger");
 });
@@ -75,5 +75,30 @@ describe("cost ledger integration", () => {
     const RUN3 = "cost-it-run-3";
     ledger.recordLabs69(RUN3, 4); // 4 × 0.50 = 2.00
     expect(ledger.aggregateCostsByRun().get(RUN3)!.aiProviders).toBeCloseTo(2.0, 6);
+  });
+
+  // Groq Whisper transcription — previously unmetered entirely, so every non-ElevenLabs
+  // voiceover under-reported its true spend. It must land in aiProviders (real pay-as-you-go
+  // money), NOT the elevenlabs bucket, which the Costs page treats as amortized subscription
+  // usage and never sums as spend.
+  it("Groq transcription is metered into aiProviders, not the ElevenLabs bucket", () => {
+    const RUN4 = "cost-it-run-4";
+    ledger.recordGroqTranscription(RUN4, 125); // 125 audio-sec × $0.001 = 0.125
+    const b = ledger.aggregateCostsByRun().get(RUN4)!;
+    expect(b.aiProviders).toBeCloseTo(0.125, 6);
+    expect(b.elevenlabs).toBe(0);
+    expect(b.total).toBeCloseTo(0.125, 6);
+  });
+
+  // The upload-voiceover mode (and today's 69labs/MiniMax/GenAIPro runs) buy NO TTS, so the
+  // ElevenLabs bucket must stay empty while transcription is still charged. This is the
+  // invariant that keeps an audio-sourced run's cost honest.
+  it("a transcription-only run reports Groq spend with zero TTS cost", () => {
+    const RUN5 = "cost-it-run-5";
+    ledger.recordGroqTranscription(RUN5, 60); // 60 × 0.001 = 0.06
+    ledger.recordHeygen(RUN5, 60); // 60s/60 × 1.90 = 1.90
+    const b = ledger.aggregateCostsByRun().get(RUN5)!;
+    expect(b.elevenlabs).toBe(0);
+    expect(b.aiProviders).toBeCloseTo(0.06 + 1.9, 6);
   });
 });

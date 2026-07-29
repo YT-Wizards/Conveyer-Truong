@@ -10,6 +10,7 @@ const ALL_FOOTAGE: { id: string; label: string; disabled?: boolean }[] = [
   { id: "archive", label: "Archive.org" },
   // Web (Google CSE) isn't client-ready yet — kept disabled "in development".
   { id: "web", label: "Web (Google)", disabled: true },
+  { id: "serphouse", label: "Image search (SERPHouse)" },
   { id: "youtube", label: "YouTube (clips)" },
 ];
 

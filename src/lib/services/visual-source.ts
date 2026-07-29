@@ -12,7 +12,8 @@ import { animateScene } from "./img2vid";
 import { labs69Image } from "./image-gen";
 import { generateImageUrl, generateVideoUrl, downloadKie } from "./kie";
 import { generateMagnificImageUrl, generateMagnificVideoUrl, downloadMagnific, magnificConfigured } from "./magnific";
-import { recordGemini, recordKieImage, recordKieVeo, recordLabs69, recordMagnificImage, recordMagnificVideo } from "./cost-ledger";
+import { generateGptImage } from "./gpt-image";
+import { recordGemini, recordGptImage, recordKieImage, recordKieVeo, recordLabs69, recordMagnificImage, recordMagnificVideo } from "./cost-ledger";
 import { callGemini } from "./gemini-models";
 import {
   searchPexelsVideos,
@@ -279,6 +280,7 @@ const PROVIDERS: Record<string, (q: string, runId: string, minDurSec?: number) =
   wikimedia: (q) => wikimediaSearch(q),
   archive: (q) => archiveSearch(q),
   web: (q) => googleCseSearch(q),
+  serphouse: (q) => serphouseSearch(q),
 };
 
 async function safe<T>(p: Promise<T[]>): Promise<T[]> {
@@ -389,6 +391,151 @@ async function googleCseSearch(query: string): Promise<ProviderHit[]> {
     }));
 }
 
+/**
+ * Image search via SERPHouse (serphouse.com) — opt-in "serphouse" source: needs
+ * SERPHOUSE_API_KEY; returns [] when not configured. Like the "web" (Google CSE)
+ * source this is the open web, so the operator carries the licensing burden.
+ *
+ * Uses SERPHouse's BING image endpoint, not the Google one — verified live
+ * (2026-07-28): the Google image SERP returns `original: ""` on every item
+ * (0/100), leaving only ~250px thumbnails, useless at 1080p. Bing items carry a
+ * th.bing.com cache URL. IMPORTANT (re-verified 2026-07-28 by inspecting PIXELS,
+ * not just dimensions): the Bing cache stores ONLY a ~474px-wide thumbnail.
+ * Requesting an oversized box (w=4000&h=4000) returns a canvas of the requested
+ * size that is ALMOST ENTIRELY WHITE with the 474px thumb centred in it — a
+ * dimension probe reads "3840x2592" and looks like the original, but it is
+ * padding (that bug shipped tiny-image-on-white beats in run 3aebde5e). Adding
+ * `rs=1` blur-UPSCALES instead (it will happily inflate 474px to 9999x9999).
+ * So: the thumb URL is only ever fetched at NATIVE size, and materialize()
+ * upgrades a serphouse hit to the source page's og:image (the real original)
+ * before falling back to the thumb — which the still-image gate then rejects
+ * as too small for 1080p.
+ * `lang` must be a Bing locale (`en-US`; plain `en` is a 400) and `loc` is
+ * required.
+ */
+async function serphouseSearch(query: string): Promise<ProviderHit[]> {
+  const key = getSetting("SERPHOUSE_API_KEY");
+  if (!key) return [];
+  const resp = await fetch("https://api.serphouse.com/bing-image", {
+    method: "POST",
+    headers: {
+      accept: "application/json",
+      authorization: `Bearer ${key}`,
+      "content-type": "application/json",
+      "User-Agent": UA,
+    },
+    body: JSON.stringify({
+      data: {
+        q: query.slice(0, 120),
+        lang: "en-US",
+        device: "desktop",
+        loc: "United States",
+      },
+    }),
+  });
+  if (!resp.ok) throw new Error(`SERPHouse ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
+  const j = (await resp.json()) as Record<string, unknown>;
+  return parseSerphouseImages(j).slice(0, 20);
+}
+
+/**
+ * Exported for tests: rewrite a SERPHouse/Bing image URL to its NATIVE cache
+ * size. `original` arrives HTML-entity-escaped (&amp;) with a small w/h crop;
+ * for th.bing.com cache URLs we drop the params entirely, which returns the
+ * largest image Bing actually caches (~474px wide). Do NOT request an
+ * oversized box (white-padded canvas) or add rs=1 (blur upscale) — see the
+ * serphouseSearch doc comment. Non-Bing URLs pass through as-is.
+ */
+export function serphouseFullSize(raw: string): string {
+  const u = raw.replace(/&amp;/gi, "&");
+  if (!/^https?:\/\/th\.bing\.com\//i.test(u)) return u;
+  return u.split("?")[0];
+}
+
+/**
+ * Stock-agency hosts whose public images (thumb AND og:image preview) are
+ * watermarked — a watermarked frame reads as stolen footage in a finished
+ * video, so those hits are dropped at parse time.
+ */
+const STOCK_PREVIEW_HOSTS =
+  /(^|\.)(dreamstime|alamy|istockphoto|gettyimages|shutterstock|depositphotos|123rf|bigstockphoto|agefotostock|superstock)\.com$|(^|\.)stock\.adobe\.com$/i;
+
+function isWatermarkedStockPage(sourceUrl: string | undefined): boolean {
+  if (!sourceUrl) return false;
+  try {
+    return STOCK_PREVIEW_HOSTS.test(new URL(sourceUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Fetch a page and extract its og:image / twitter:image URL — the only route to
+ * the REAL full-resolution image behind a serphouse hit, since Bing's cache
+ * tops out at ~474px (see serphouseSearch). Best-effort: any failure → null and
+ * the caller falls back to the Bing thumb (which the still gate then judges).
+ */
+export function parseOgImage(html: string): string | null {
+  const patterns = [
+    /<meta\s[^>]*?(?:property|name)\s*=\s*["'](?:og:image(?::secure_url)?|twitter:image(?::src)?)["'][^>]*?content\s*=\s*["']([^"']+)["']/i,
+    /<meta\s[^>]*?content\s*=\s*["']([^"']+)["'][^>]*?(?:property|name)\s*=\s*["'](?:og:image(?::secure_url)?|twitter:image(?::src)?)["']/i,
+  ];
+  for (const re of patterns) {
+    const m = html.match(re);
+    if (m) {
+      const url = m[1].replace(/&amp;/gi, "&").trim();
+      if (/^https?:\/\//i.test(url)) return url;
+    }
+  }
+  return null;
+}
+
+async function fetchOgImage(pageUrl: string): Promise<string | null> {
+  if (!/^https?:\/\//i.test(pageUrl)) return null;
+  try {
+    const resp = await fetch(pageUrl, {
+      headers: { "User-Agent": UA, accept: "text/html,application/xhtml+xml" },
+      signal: AbortSignal.timeout(10_000),
+      redirect: "follow",
+    });
+    if (!resp.ok) return null;
+    if (!/text\/html/i.test(resp.headers.get("content-type") ?? "")) return null;
+    // og:image lives in <head>; 300 KB covers any sane page head.
+    const html = (await resp.text()).slice(0, 300_000);
+    return parseOgImage(html);
+  } catch {
+    return null;
+  }
+}
+
+/** Exported for tests: extract image hits from a SERPHouse bing-image response. */
+export function parseSerphouseImages(j: unknown): ProviderHit[] {
+  type Item = { original?: string; source_url?: string; title?: string; position?: number };
+  const root = (j ?? {}) as Record<string, unknown>;
+  const inner = (root.results ?? {}) as Record<string, unknown>;
+  // Envelope: { results: { results: [ { position, title, original, source_url } ] } }
+  const arr = ([inner.results, root.results, root.images].find(Array.isArray) ?? []) as Item[];
+  return arr
+    .map((it, i): ProviderHit | null => {
+      if (!it || typeof it !== "object") return null;
+      const raw = it.original;
+      if (!raw || typeof raw !== "string" || !/^https?:\/\//i.test(raw)) return null;
+      if (isWatermarkedStockPage(it.source_url)) return null;
+      const thumb = raw.replace(/&amp;/gi, "&");
+      const full = serphouseFullSize(raw);
+      return {
+        kind: "image",
+        url: full,
+        dedupeId: `serphouse:${full.slice(0, 80)}:${it.position ?? i}`,
+        thumbUrl: thumb,
+        author: null,
+        sourceUrl: it.source_url,
+        license: "Web (user responsibility)",
+      };
+    })
+    .filter((x): x is ProviderHit => x !== null);
+}
+
 function configuredProviders(): string[] {
   const raw = getSetting("FOOTAGE_SOURCES") || "pexels,pixabay,openverse,wikimedia";
   const list = raw
@@ -411,8 +558,14 @@ function configuredProviders(): string[] {
  *   - on spawn failure (ENOENT, …): `status: null` with `error` set.
  * The ONLY semantic gain over spawnSync is that it does not block the event loop while
  * the child runs — so concurrent beats' I/O and timers progress during a long download.
- * NOTHING calls this yet; it is added ahead of the Step 2 downloadYouTube conversion so
- * it can be reviewed and `tsc`/build-verified in isolation.
+ * `downloadYouTube` is the (only) caller.
+ *
+ * Phase 3 (Step 3) — hardened after a CONFIRMED field hang (two frozen runs, both dead at
+ * the YouTube step with no error). Three guarantees now hold, and they are load-bearing:
+ *   1. it ALWAYS settles — see the "exit"/EXIT_DRAIN_MS handler below;
+ *   2. it kills the process TREE, not just the direct child — see killTree();
+ *   3. it distinguishes "stalled" (no output at all for `stallTimeout`) from "too slow"
+ *      (`timeout`, the absolute cap), so a slow-but-progressing download is NOT killed.
  */
 interface RunResult {
   status: number | null;
@@ -423,29 +576,142 @@ interface RunResult {
 }
 interface RunOptions {
   encoding?: BufferEncoding;
+  /** Absolute cap on total runtime. On expiry: kill tree + `error` code ETIMEDOUT. */
   timeout?: number;
+  /**
+   * Kill if NO stdout/stderr data arrives at all for this long. A working yt-dlp tree is
+   * never silent for long (in the YouTube case the traffic is overwhelmingly the ffmpeg
+   * grandchild's stderr — see the WARNING at the downloadYouTube call site), so total
+   * silence is a solid "wedged" signal — unlike `timeout`, which cannot tell a stalled
+   * socket from a slow-but-working one.
+   * On expiry: kill tree + `error` code ESTALLED.
+   */
+  stallTimeout?: number;
   maxBuffer?: number;
   killSignal?: NodeJS.Signals;
   stdio?: "pipe" | "ignore";
   cwd?: string;
 }
-function runAsync(file: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
-  const { encoding, timeout, maxBuffer = 1024 * 1024, killSignal = "SIGTERM", stdio, cwd } = opts;
+
+/**
+ * The taskkill invocation, isolated so the "taskkill failed" branch of killTreeWin32() is
+ * reachable from a test on any host — Windows is the platform we cannot execute here, and
+ * it is precisely the client's, so the fallback must not be inspection-only.
+ * Args verified for Windows: /pid <pid> /T (walk the tree) /F (force).
+ */
+type TaskkillResult = { error?: Error; status: number | null };
+const runTaskkill = (pid: number): TaskkillResult =>
+  spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", timeout: 10_000 });
+
+/**
+ * win32 half of killTree(), split out for testability (see killTree's contract below).
+ * `taskkill` is injected ONLY by the test; production always uses runTaskkill.
+ *
+ * Critically, spawnSync reports a failed spawn by RESULT, not by throwing — an ENOENT
+ * taskkill (not on PATH) returns `{ error, status: null }` silently. Trusting a try/catch
+ * here meant a failed taskkill killed NOTHING while looking like success: yt-dlp survives,
+ * "exit" never fires, the promise never settles — the exact hang we are fixing, on the
+ * exact platform we are fixing it for. So: inspect the result and always have a fallback.
+ */
+export function killTreeWin32(
+  child: ReturnType<typeof spawn>,
+  signal: NodeJS.Signals,
+  taskkill: (pid: number) => TaskkillResult = runTaskkill,
+): void {
+  const pid = child.pid;
+  if (!pid || pid <= 0) return;
+  let reaped = false;
+  try {
+    const r = taskkill(pid);
+    reaped = !r.error && r.status === 0;
+  } catch {
+    // Defensive only — spawnSync is not expected to throw for a missing binary.
+  }
+  // Fallback when taskkill is unavailable/failed (not on PATH, access denied). child.kill()
+  // cannot reach the ffmpeg grandchild, but it DOES kill yt-dlp → "exit" fires → the
+  // exit-drain settles the promise → the beat fails over to stock/AI instead of wedging the
+  // run forever. A leaked grandchild is a far smaller problem than a dead pipeline.
+  if (!reaped) { try { child.kill(signal); } catch {} }
+}
+
+/**
+ * Kill the child AND everything it spawned. The direct-child-only `child.kill()` is what
+ * let the field hang happen: yt-dlp spawns an ffmpeg GRANDCHILD that inherits our stdout/
+ * stderr pipes, so signalling only yt-dlp leaves ffmpeg alive holding the pipe write-ends.
+ *   - win32: `taskkill /T` walks the tree, `/F` forces. Because /F is already a hard kill,
+ *     the TERM→KILL escalation collapses to one effective call here; a repeat call is a
+ *     harmless no-op (the pid is gone, taskkill just errors into /dev/null).
+ *   - POSIX: the child is spawned `detached: true` so it leads its own process group (and
+ *     ONLY its own — so kill(-pid) can never reach our own group); `kill(-pid)` signals the
+ *     whole group. Falls back to the direct child on throw (e.g. ESRCH, group already reaped).
+ */
+function killTree(child: ReturnType<typeof spawn>, signal: NodeJS.Signals): void {
+  const pid = child.pid;
+  if (!pid || pid <= 0) return;
+  if (process.platform === "win32") {
+    killTreeWin32(child, signal);
+    return;
+  }
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    try { child.kill(signal); } catch {}
+  }
+}
+
+/**
+ * Ctrl+C insurance. `detached: true` put the child in its own process group, which is what
+ * makes killTree() work — but it also means a SIGINT on the dev-server terminal no longer
+ * propagates to yt-dlp/ffmpeg, so they would outlive the server as orphans (they did not
+ * before `detached`). Track live children and reap the survivors on shutdown.
+ */
+const liveChildren = new Set<ReturnType<typeof spawn>>();
+let shutdownHooked = false;
+function hookShutdownOnce(): void {
+  if (shutdownHooked) return;
+  shutdownHooked = true;
+  // Registered ONCE for the process, not per spawn — a listener per spawn leaks and trips
+  // MaxListenersExceededWarning. "exit" must stay synchronous: killTree's spawnSync/kill are.
+  const reapAll = () => { for (const c of liveChildren) killTree(c, "SIGKILL"); liveChildren.clear(); };
+  process.on("exit", reapAll);
+  // Node's default SIGINT/SIGTERM behavior (exit) is suppressed once we listen, so re-exit
+  // explicitly with the conventional 128+signo code — otherwise Ctrl+C would stop working.
+  process.on("SIGINT", () => { reapAll(); process.exit(130); });
+  process.on("SIGTERM", () => { reapAll(); process.exit(143); });
+}
+
+// Exported for src/lib/services/visual-source.runasync.test.ts only — this is internal
+// plumbing, not part of the module's public surface; nothing outside imports it.
+export function runAsync(file: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
+  const { encoding, timeout, stallTimeout, maxBuffer = 1024 * 1024, killSignal = "SIGTERM", stdio, cwd } = opts;
   const empty = (): string | Buffer => (encoding ? "" : Buffer.alloc(0));
   // DIAGNOSTIC (opt-in, YT_DIAG=1) — proves whether the child's "close" ever fires and
   // whether "exit" precedes it. Writes to stderr so it lands in the PM2 terminal log (the
-  // incident's source of truth). Behavior is UNCHANGED: settle stays on "close"/"error".
+  // incident's source of truth). Purely observational: it never affects settling, which
+  // happens on "close"/"error" or — since the hang fix — on "exit" + EXIT_DRAIN_MS.
   const DIAG = process.env.YT_DIAG === "1";
   const t0 = Date.now();
   const ms = () => Date.now() - t0;
   return new Promise<RunResult>((resolve) => {
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(file, args, { stdio: stdio === "ignore" ? "ignore" : "pipe", cwd });
+      // POSIX: `detached` makes the child a process-group leader so killTree() can signal
+      // the whole group (yt-dlp + its ffmpeg grandchild) with kill(-pid). It does NOT
+      // affect output capture — that only matters for stdio:"inherit", and we pipe. No
+      // unref(): we still track this child and want the event loop held while it runs.
+      child = spawn(file, args, {
+        stdio: stdio === "ignore" ? "ignore" : "pipe",
+        cwd,
+        detached: process.platform !== "win32",
+      });
     } catch (err) {
       resolve({ status: null, signal: null, stdout: empty(), stderr: empty(), error: err as Error });
       return;
     }
+    // Shutdown insurance for the process group `detached` just created. Registered after a
+    // successful spawn only, and torn down in finish(), so a completed run leaves nothing behind.
+    hookShutdownOnce();
+    liveChildren.add(child);
     const pid = child.pid ?? -1;
     let exitAt = -1;
     if (DIAG) console.error(`[runAsync/diag] pid=${pid} spawn ${file.split(/[\\/]/).pop()} args=${args.slice(0, 3).join(" ")}… t=${ms()}ms`);
@@ -456,46 +722,66 @@ function runAsync(file: string, args: string[], opts: RunOptions = {}): Promise<
     let errLen = 0;
     let settled = false;
     let timedOut = false;
+    let stalled = false;
     let bufferError: Error | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
     let escalating = false;
 
-    // Phase 3 (Step 2) — TERM→KILL escalation. Send killSignal (default SIGTERM) once,
-    // then, if the child ignores it and never emits "close", force an uncatchable SIGKILL
-    // after a short grace. SIGKILL guarantees the OS reaps the child → "close" fires →
-    // finish() runs → the promise ALWAYS settles, so a stuck download can never silently
-    // leak a YT_DOWNLOAD_CONCURRENCY slot. Idempotent: re-entry (repeated over-buffer data
-    // events) re-sends the term signal harmlessly but arms the kill timer only once.
+    // Phase 3 (Step 2/3) — TERM→KILL escalation, now over the whole process TREE. Send
+    // killSignal (default SIGTERM) to the group once; if nothing has settled after a short
+    // grace, force an uncatchable SIGKILL. Idempotent: re-entry (repeated over-buffer data
+    // events) re-signals harmlessly but arms the kill timer only once.
     const KILL_GRACE_MS = 5000;
     const terminate = () => {
-      try { child.kill(killSignal); } catch {}
+      killTree(child, killSignal);
       if (escalating) return;
       escalating = true;
       killTimer = setTimeout(() => {
-        if (DIAG) console.error(`[runAsync/diag] pid=${pid} SIGKILL — no "close" ${KILL_GRACE_MS}ms after ${killSignal}; exit=${exitAt < 0 ? "not-yet" : `${exitAt - t0}ms`}`);
-        try { child.kill("SIGKILL"); } catch {}
+        if (DIAG) console.error(`[runAsync/diag] pid=${pid} SIGKILL — not settled ${KILL_GRACE_MS}ms after ${killSignal}; exit=${exitAt < 0 ? "not-yet" : `${exitAt - t0}ms`}`);
+        killTree(child, "SIGKILL");
       }, KILL_GRACE_MS);
     };
 
     const finish = (status: number | null, signal: NodeJS.Signals | null, error?: Error) => {
       if (settled) return;
       settled = true;
+      liveChildren.delete(child);
       if (timer) clearTimeout(timer);
+      if (stallTimer) clearTimeout(stallTimer);
       if (killTimer) clearTimeout(killTimer);
+      if (drainTimer) clearTimeout(drainTimer);
       const out = Buffer.concat(outChunks, outLen);
       const err = Buffer.concat(errChunks, errLen);
+      // Precedence mirrors the order these can fire: an explicit error (spawn failure) wins,
+      // then the absolute cap, then the stall watchdog, then over-buffer.
       const timeoutErr = timedOut ? Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT" }) : undefined;
+      const stallErr = stalled ? Object.assign(new Error("ESTALLED"), { code: "ESTALLED" }) : undefined;
       resolve({
         status,
         signal,
         stdout: encoding ? out.toString(encoding) : out,
         stderr: encoding ? err.toString(encoding) : err,
-        error: error ?? timeoutErr ?? bufferError,
+        error: error ?? timeoutErr ?? stallErr ?? bufferError,
       });
     };
 
+    // Any byte on either pipe proves the tree is alive and working → restart the silence
+    // clock. Armed only when a stallTimeout is requested, so other call sites are unaffected.
+    const armStallTimer = () => {
+      if (!stallTimeout || stallTimeout <= 0 || settled) return;
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        stalled = true;
+        if (DIAG) console.error(`[runAsync/diag] pid=${pid} STALLED — no output for ${stallTimeout}ms (t=${ms()}ms) → ${killSignal}`);
+        terminate();
+      }, stallTimeout);
+    };
+
     child.stdout?.on("data", (d: Buffer) => {
+      armStallTimer();
       outChunks.push(d);
       outLen += d.length;
       if (outLen > maxBuffer) {
@@ -504,6 +790,7 @@ function runAsync(file: string, args: string[], opts: RunOptions = {}): Promise<
       }
     });
     child.stderr?.on("data", (d: Buffer) => {
+      armStallTimer();
       errChunks.push(d);
       errLen += d.length;
       if (errLen > maxBuffer) {
@@ -511,6 +798,7 @@ function runAsync(file: string, args: string[], opts: RunOptions = {}): Promise<
         terminate();
       }
     });
+    armStallTimer();
 
     if (timeout && timeout > 0) {
       timer = setTimeout(() => {
@@ -520,13 +808,25 @@ function runAsync(file: string, args: string[], opts: RunOptions = {}): Promise<
       }, timeout);
     }
 
-    // DIAGNOSTIC ONLY — does NOT settle the promise. If the process itself terminates while
-    // "close" (stdio EOF) is still pending — e.g. an ffmpeg grandchild spawned by yt-dlp for the
-    // merge step keeps the inherited stdout/stderr pipes open — this fires but "close" does not,
-    // which is exactly the slot-leak hypothesis. Enable with YT_DIAG=1.
+    // THE HANG FIX. "close" (stdio EOF) is the happy path — it means we drained everything —
+    // but it is NOT guaranteed to fire: a grandchild that inherited our stdout/stderr pipes
+    // (yt-dlp's ffmpeg merge worker) holds the write-ends open even after yt-dlp itself dies,
+    // so "exit" fires and "close" never does. That is the CONFIRMED cause of the field hang:
+    // the promise never settled, so `await runAsync(...)` in downloadYouTube hung forever and
+    // its ytDownloadLimiter slot leaked, wedging every other beat's YouTube download.
+    // Two independent guards now close it: killTree() removes the grandchild that holds the
+    // pipes, and this handler settles on "exit" regardless — once the process is gone we wait
+    // only EXIT_DRAIN_MS for the tail of its output, then resolve with what we have. "close"
+    // still wins the race in the normal case, so the healthy path is byte-for-byte unchanged.
+    const EXIT_DRAIN_MS = 2000;
     child.on("exit", (code, signal) => {
       exitAt = Date.now();
-      if (DIAG) console.error(`[runAsync/diag] pid=${pid} EXIT code=${code} signal=${signal} after ${exitAt - t0}ms (awaiting "close"…)`);
+      if (DIAG) console.error(`[runAsync/diag] pid=${pid} EXIT code=${code} signal=${signal} after ${exitAt - t0}ms (draining ≤${EXIT_DRAIN_MS}ms for "close"…)`);
+      if (settled || drainTimer) return;
+      drainTimer = setTimeout(() => {
+        if (DIAG) console.error(`[runAsync/diag] pid=${pid} DRAIN EXPIRED — settling on "exit"; a grandchild is holding the stdio pipes open`);
+        finish(code, signal);
+      }, EXIT_DRAIN_MS);
     });
     child.on("error", (err) => {
       if (DIAG) console.error(`[runAsync/diag] pid=${pid} ERROR ${(err as Error).message} after ${ms()}ms`);
@@ -915,10 +1215,34 @@ async function downloadYouTube(
         "-f", "bv*[height<=1080]+ba/b[height<=1080]/b",
         "--merge-output-format", "mp4",
         "--no-warnings", "--no-playlist",
+        // ⚠ DO NOT ADD --quiet, SILENCE stderr, OR SWITCH TO stdio:"ignore" HERE. ⚠
+        // The stall watchdog's correctness DEPENDS on the ffmpeg grandchild's stderr reaching
+        // us. Measured on a real 30s section: yt-dlp's own stdout carries NO incremental
+        // progress on this path (~7 lines, 486 B, ending in one terminal "[download] 100% of
+        // 6.48MiB"); the ~12 KB of chatter that actually feeds the watchdog (`Input #0…`,
+        // `frame=…`) is ffmpeg's stderr. Muffling it makes a HEALTHY download look silent and
+        // ESTALLED will kill it after 90s — a false positive that looks exactly like the bug
+        // this code exists to prevent.
+        // --newline (line-buffered progress instead of \r-overwrites) is harmless but is
+        // NEITHER required NOR sufficient, and is NOT why the fix works: --download-sections
+        // + --force-keyframes-at-cuts select yt-dlp's FFMPEG downloader, and measurement shows
+        // the \r-based chatter arrives as data events either way (67 vs 69 events; max silence
+        // 1979ms with --newline vs 4768ms without — both far under the 90s watchdog).
+        "--newline",
+        // Likewise inoperative-but-harmless on today's code path: these govern yt-dlp's NATIVE
+        // downloader, which --download-sections bypasses in favor of ffmpeg. Kept because they
+        // cost nothing and would apply if the flags above ever change.
+        "--socket-timeout", "30",
+        "--retries", "3",
+        "--fragment-retries", "3",
         "-o", outPath,
         `https://www.youtube.com/watch?v=${c.id}`,
       ],
-      { encoding: "utf8", timeout: 180000, maxBuffer: 16 * 1024 * 1024 }
+      // Stall watchdog, not a blind deadline. The old flat 180s cap killed slow-but-working
+      // downloads, so a throttled client could never get a YouTube clip at all. Now: 90s of
+      // TOTAL silence means genuinely wedged → bail fast and fall through to Pexels/AI; but
+      // as long as bytes keep arriving, allow up to 15 min for the download to complete.
+      { encoding: "utf8", stallTimeout: 90_000, timeout: 900_000, maxBuffer: 16 * 1024 * 1024 }
     )
   );
   if (dl.status === 0 && fs.existsSync(outPath) && fs.statSync(outPath).size > 0) {
@@ -984,8 +1308,11 @@ const BROADEN_STOPWORDS = new Set(
  *   retry 1 → entity + up to 2 meaningful words
  *   retry 2 → entity only (or entity + 1 meaningful word when the entity is a
  *             single token, to retain product identity)
+ *   retry 3 → the single most salient token (Real-footage-only mode's last-ditch
+ *             broadening — the widest query we can still form). The normal
+ *             3-attempt loop never passes a level above 2, so this is additive.
  */
-function broadenQuery(query: string, level: number): string {
+export function broadenQuery(query: string, level: number): string {
   if (level <= 0) return query;
   const tokens = query.split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return query;
@@ -1002,6 +1329,11 @@ function broadenQuery(query: string, level: number): string {
 
   // 2. Remaining meaningful (non-generic) words, in source order.
   const meaningful = tokens.slice(entityEnd).filter((w) => !isGeneric(w));
+
+  // 2b. Strict-only: widest possible query — one token, entity first. When the query
+  // is already a single token this returns it unchanged and acquireReal's triedQueries
+  // guard skips the attempt, which is the intended no-op.
+  if (level >= 3) return entity[0] ?? meaningful[0] ?? tokens[0];
 
   // 3. Keep entity + fewer meaningful words each retry; retry 2 is aggressive.
   const keepRest = level === 1 ? 2 : entity.length >= 2 ? 0 : 1;
@@ -1101,6 +1433,10 @@ const VIDEO_BONUS = 4;
 // image bar above AI's (AI_MATCH_THRESHOLD=75), so real footage stays the quality bar.
 const VIDEO_MATCH_THRESHOLD = 75;
 const IMAGE_MATCH_THRESHOLD = 80;
+// Real-footage-only: pause before the single ladder retry. An all-providers-empty pool is
+// usually a rate-limit spike rather than a true absence of footage, and this is the only
+// cause a wait can fix. Bounded on purpose — the beat holds a pLimit slot while it waits.
+const STRICT_RETRY_DELAY_MS = 30_000;
 const PROVIDER_WEIGHT: Record<string, number> = {
   pexels: 4,
   pixabay: 2,
@@ -1251,7 +1587,12 @@ function keywordHeuristic(beat: Beat): "video" | null {
  * enables per-beat routing — planner verdict → keyword heuristic → image default.
  * Returns the chosen media plus the reason (for logging / diagnostics).
  */
-function resolveAiMedia(beat: Beat): { media: "image" | "video"; reason: string } {
+function resolveAiMedia(beat: Beat, override?: "image" | "video"): { media: "image" | "video"; reason: string } {
+  // Fallback override wins over everything: this is the AI-fallback path (a real beat with
+  // no findable footage) and FALLBACK_AI_MEDIA has pinned the media it may generate. Only
+  // ever passed on the fallback path, so normal AI beats still fall through to the logic
+  // below unchanged.
+  if (override === "image" || override === "video") return { media: override, reason: `fallback:${override}` };
   const mode = (getSetting("KIE_AI_MEDIA") || "image").toLowerCase();
   if (mode === "image" || mode === "video") return { media: mode, reason: `global:${mode}` };
   // empty defaults to image above; explicit "auto" (or any unrecognized value) → per-beat routing
@@ -1394,7 +1735,8 @@ async function materialize(
   hit: ProviderHit,
   beatDurSec: number,
   outPath: string,
-  resolution?: string
+  resolution?: string,
+  opts?: { relaxDims?: boolean }
 ): Promise<VisualResult> {
   if (hit.kind === "video") {
     await downloadToFile(hit.url, outPath, { "User-Agent": UA });
@@ -1433,13 +1775,35 @@ async function materialize(
     }
     return { path: outPath, kind: "video", provider: hit.provider ?? "real", attribution: hit };
   }
+  // A serphouse hit's `url` is only Bing's ~474px cached thumb — the real
+  // original lives behind the source page's og:image. Try that first; the Bing
+  // thumb stays as the fallback and the still gate below decides whether the
+  // final pixels are actually usable.
+  const urls: { url: string; headers: Record<string, string> }[] = [];
+  if (hit.provider === "serphouse" && hit.sourceUrl) {
+    const og = await fetchOgImage(hit.sourceUrl);
+    if (og && og !== hit.url) urls.push({ url: og, headers: { "User-Agent": UA, Referer: hit.sourceUrl } });
+  }
+  urls.push({ url: hit.url, headers: { "User-Agent": UA } });
+
   const tmpImg = path.join(os.tmpdir(), `kb_${runId.slice(0, 8)}_${beat.index}${path.extname(new URL(hit.url).pathname) || ".jpg"}`);
-  await downloadToFile(hit.url, tmpImg, { "User-Agent": UA });
-  kenBurns(tmpImg, outPath, beatDurSec, beat.index % 2 === 1, resolution);
-  try {
-    fs.unlinkSync(tmpImg);
-  } catch {}
-  return { path: outPath, kind: "image", provider: hit.provider ?? "real", attribution: hit };
+  let lastErr: Error | null = null;
+  for (const cand of urls) {
+    try {
+      await downloadToFile(cand.url, tmpImg, cand.headers);
+      // Padding-crop + minimum-size gate (throws → next URL, then next candidate).
+      gateStillImage(runId, beat.index, hit.provider ?? "real", tmpImg, opts?.relaxDims ?? false);
+      kenBurns(tmpImg, outPath, beatDurSec, beat.index % 2 === 1, resolution);
+      try {
+        fs.unlinkSync(tmpImg);
+      } catch {}
+      return { path: outPath, kind: "image", provider: hit.provider ?? "real", attribution: hit };
+    } catch (e) {
+      lastErr = e as Error;
+      try { fs.unlinkSync(tmpImg); } catch {}
+    }
+  }
+  throw lastErr ?? new Error("no image URL to download");
 }
 
 function ffmpegBinPath(): string {
@@ -1486,6 +1850,126 @@ function probeVideoIntegrity(clipPath: string): { ok: boolean; reason: string } 
   const dur = durMatch ? Number(durMatch[1]) : NaN;
   if (Number.isFinite(dur) && dur <= 0) return { ok: false, reason: "zero duration" };
   return { ok: true, reason: "ok" };
+}
+
+// A still below this renders visibly soft after Ken Burns' zoom at 1080p. Every
+// first-party provider already requests larger (openverse min_width=1280,
+// wikimedia iiurlwidth=1920, pexels/pixabay originals) — this gate exists for
+// open-web sources (serphouse/web) whose real files can be any size.
+const MIN_STILL_WIDTH = 800;
+const MIN_STILL_HEIGHT = 450;
+
+function probeStillDims(imgPath: string): { w: number; h: number } | null {
+  const r = spawnSync(
+    ffprobeBinPath(),
+    ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0", imgPath],
+    { encoding: "utf8", timeout: 15000 }
+  );
+  const m = (r.stdout || "").trim().match(/(\d+)x(\d+)/);
+  return r.status === 0 && m ? { w: Number(m[1]), h: Number(m[2]) } : null;
+}
+
+/**
+ * Find the real CONTENT box of a still by scanning its pixels: downscale, read
+ * raw RGB, take the corner color as the border color (only if all four corners
+ * agree — no uniform border otherwise), and bound the pixels that differ from
+ * it. Handles white padding (Bing's padded canvases), black bars, or any other
+ * uniform matte. ffmpeg's cropdetect is NOT usable here: it only sees black
+ * borders, and negate-inverting first makes bright CONTENT (sky, snow) read as
+ * border too (verified against run 3aebde5e's padded canvas — it returned a
+ * garbage negative-height box). Returns null when there is no uniform border
+ * or the image couldn't be decoded. Exported for tests.
+ */
+export function detectContentBox(imgPath: string, fullW: number, fullH: number): { w: number; h: number; x: number; y: number } | null {
+  const sw = Math.min(256, fullW);
+  const sh = Math.max(1, Math.round((fullH * sw) / fullW));
+  const r = spawnSync(
+    ffmpegBinPath(),
+    ["-v", "error", "-i", imgPath, "-vf", `scale=${sw}:${sh}`, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+    { timeout: 20000, maxBuffer: sw * sh * 3 + 65536 }
+  );
+  const buf = r.stdout as Buffer | undefined;
+  if (r.status !== 0 || !buf || buf.length < sw * sh * 3) return null;
+
+  const px = (x: number, y: number): [number, number, number] => {
+    const o = (y * sw + x) * 3;
+    return [buf[o], buf[o + 1], buf[o + 2]];
+  };
+  const dist = (a: [number, number, number], b: [number, number, number]) =>
+    Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+
+  const corners = [px(0, 0), px(sw - 1, 0), px(0, sh - 1), px(sw - 1, sh - 1)];
+  const border = corners[0];
+  if (corners.some((c) => dist(c, border) > 30)) return null; // corners disagree → no uniform border
+
+  // Bounding box of everything that is NOT the border color.
+  const TOL = 48; // sum of per-channel diffs; JPEG ringing on "white" stays below this
+  let minX = sw, minY = sh, maxX = -1, maxY = -1;
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      if (dist(px(x, y), border) > TOL) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) return null; // fully uniform image — nothing to crop to
+
+  // Map back to full resolution with one small-pixel margin so JPEG-soft edges
+  // aren't shaved off.
+  const sx = fullW / sw;
+  const sy = fullH / sh;
+  const x0 = Math.max(0, Math.floor((minX - 1) * sx));
+  const y0 = Math.max(0, Math.floor((minY - 1) * sy));
+  const x1 = Math.min(fullW, Math.ceil((maxX + 2) * sx));
+  const y1 = Math.min(fullH, Math.ceil((maxY + 2) * sy));
+  return { w: x1 - x0, h: y1 - y0, x: x0, y: y0 };
+}
+
+/**
+ * Integrity gate for a freshly-downloaded STILL — the image twin of
+ * probeVideoIntegrity, added after run 3aebde5e shipped ten beats of a 474px
+ * thumbnail centred on a white 3840px canvas (Bing pads oversized requests; a
+ * dimension probe alone can't tell padding from pixels).
+ *
+ * 1. If most of the canvas is a uniform border (white OR black), crop to the
+ *    detected content box in place.
+ * 2. Reject (throw) if the resulting image is below MIN_STILL_WIDTH/HEIGHT —
+ *    unless `relaxDims` (Real-footage-only last resorts prefer a soft image
+ *    over none). Throwing lets acquireReal fall to the next candidate.
+ *
+ * Fails OPEN when ffprobe/ffmpeg can't run — never discard what we couldn't
+ * measure.
+ */
+function gateStillImage(runId: string, beatIndex: number, provider: string, imgPath: string, relaxDims: boolean): void {
+  const dims = probeStillDims(imgPath);
+  if (!dims) return; // probe unavailable → fail open
+  let { w, h } = dims;
+
+  const box = detectContentBox(imgPath, w, h);
+  if (box && box.w * box.h < 0.82 * w * h && box.w >= 16 && box.h >= 16) {
+    const cropped = `${imgPath}.crop.jpg`;
+    const r = spawnSync(
+      ffmpegBinPath(),
+      ["-i", imgPath, "-vf", `crop=${box.w}:${box.h}:${box.x}:${box.y}`, "-frames:v", "1", "-q:v", "2", "-y", cropped],
+      { stdio: "ignore", timeout: 30000 }
+    );
+    if (r.status === 0 && fs.existsSync(cropped) && fs.statSync(cropped).size > 0) {
+      fs.renameSync(cropped, imgPath);
+      log(runId, "debug", `Beat ${beatIndex}: ${provider} still was ${Math.round(100 - (box.w * box.h * 100) / (w * h))}% uniform padding (${w}x${h} canvas → ${box.w}x${box.h} content) — cropped`, { stage: "visual" });
+      w = box.w;
+      h = box.h;
+    } else {
+      try { fs.unlinkSync(cropped); } catch {}
+    }
+  }
+
+  if (!relaxDims && (w < MIN_STILL_WIDTH || h < MIN_STILL_HEIGHT)) {
+    try { fs.unlinkSync(imgPath); } catch {}
+    throw new Error(`still too small for video (${w}x${h}, need ${MIN_STILL_WIDTH}x${MIN_STILL_HEIGHT})`);
+  }
 }
 
 /**
@@ -1759,8 +2243,11 @@ async function rerankByTitle(
         if (nextModel) log(runId, "debug", `Beat ${beat.index}: title-rerank ${reason.slice(0, 40)} — retry with ${nextModel}`, { stage: "visual" });
       },
     });
-    // Cost Monitoring — title-rerank is a Gemini text call (billed only on a successful call).
-    recordGemini(runId, "geminiText", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, usedModel);
+    // Cost Monitoring — billed only on a successful call. The category picks the RATE, not
+    // the modality: this call runs on VISION_MATCH_MODEL (gemini-3.1-flash-lite by default,
+    // $0.25/$1.50 per 1M), so it must bill at the lite rate even though its payload is text.
+    // "geminiText" would charge the gemini-3.5-flash rate ($1.50/$9.00) — 6× too much.
+    recordGemini(runId, "geminiVision", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, usedModel);
     const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
     arr = JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as { i: number; relevance: number; cleanliness: number }[];
   } catch (e) {
@@ -2087,7 +2574,8 @@ async function acquireReal(
   resolution?: string,
   videoContext?: string,
   youtubeFirst = false,
-  topicPool?: TopicPool
+  topicPool?: TopicPool,
+  strict = false
 ): Promise<VisualResult | null> {
   const rawText = beat.visualQuery || beat.text;
   const query = visualPromptToQuery(rawText);
@@ -2122,6 +2610,10 @@ async function acquireReal(
   // exhaustion log can explain WHY the beat fell to AI. No effect on control flow.
   let bestSeen: { score: number; provider: string } | null = null;
   let lastSearchQuery = query;
+  // Real-footage-only (strict): unlike bestSeen, this RETAINS the hit itself so the
+  // best sub-bar candidate can be materialized instead of falling to AI. The normal
+  // path discards it — a 74%-scoring real video loses to a generated image today.
+  let bestHit: { hit: ProviderHit; score: number } | null = null;
 
   // YouTube-first (entity beats, YT_ROUTING=1): try real MOVING footage before
   // stock — YouTube's specificity beats stock for named places/people/events.
@@ -2140,7 +2632,9 @@ async function acquireReal(
   const triedQueries = new Set<string>();
   const scoredPools = new Set<string>();
 
-  for (let attempt = 0; attempt < 3; attempt++) {
+  // Strict adds a 4th, maximally-broad attempt (broadenQuery level 3 = one token).
+  const maxAttempts = strict ? 4 : 3;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const searchQuery = broadenQuery(baseQuery, attempt);
     lastSearchQuery = searchQuery;
     // Skip a retry whose broadened query is byte-identical to one already tried —
@@ -2181,7 +2675,8 @@ async function acquireReal(
 
     // Stock-impossibility (condition 3): a weak first-gather pool (no video, only
     // low-tier image providers) for a non-entity query → give up on stock now.
-    if (attempt === 0 && !hasLikelyEntity(query) && poolIsWeak(pool)) {
+    // Never in strict mode: giving up here means AI, which strict forbids.
+    if (!strict && attempt === 0 && !hasLikelyEntity(query) && poolIsWeak(pool)) {
       log(runId, "debug", `Beat ${beat.index}: routing to AI (poolIsWeak: ${explainWeakPool(pool)})`, { stage: "visual" });
       return null;
     }
@@ -2216,6 +2711,17 @@ async function acquireReal(
 
     const scored = await scoreAndPick(runId, beat.index, query, beat.text, videoContext, pool);
     for (const s of scored) if (!bestSeen || s.score > bestSeen.score) bestSeen = { score: s.score, provider: s.hit.provider ?? "?" };
+    // Strict: keep the best hit ACROSS attempts. Ties break on rankKey so an all-equal
+    // pool (e.g. REAL_MATCH_THRESHOLD=0 → every score 0) still prefers video/Pexels
+    // rather than whatever happened to be first.
+    if (strict) {
+      for (const s of scored) {
+        if (usedIds.has(s.hit.dedupeId)) continue;
+        if (!bestHit || s.score > bestHit.score || (s.score === bestHit.score && rankKey(s) > rankKey(bestHit))) {
+          bestHit = { hit: s.hit, score: s.score };
+        }
+      }
+    }
     // Try EVERY candidate that clears the bar, best first. A download failure
     // (e.g. Wikimedia 429 rate-limit) used to discard a 95% match and fall
     // straight to AI — now it just moves to the next passing candidate.
@@ -2254,7 +2760,46 @@ async function acquireReal(
     if (yt) return yt;
   }
 
-  log(runId, "warn", `Beat ${beat.index}: real retrieval exhausted after 3 attempts — routing to AI (bestScore=${bestSeen ? bestSeen.score : "n/a"}, bestProvider=${bestSeen ? bestSeen.provider : "—"}, finalQuery="${lastSearchQuery}")`, { stage: "visual" });
+  // ── Real-footage-only (strict) — the bar itself is the last thing to go ──────
+  // Everything above already ran: broadened attempts (incl. the extra level-3 one),
+  // the full provider fan-out and YouTube. Nothing cleared the 75/80 bar, so accept
+  // the BEST real candidate at ANY score rather than generating AI. This IS the
+  // threshold relaxation — the bar is now 0, so there is nothing further to relax.
+  if (strict && bestHit && !usedIds.has(bestHit.hit.dedupeId)) {
+    usedIds.add(bestHit.hit.dedupeId);
+    try {
+      const res = await materialize(runId, beat, bestHit.hit, beatDurSec, outPath, resolution, { relaxDims: true });
+      log(runId, "info", `Beat ${beat.index}: real ${res.kind} via ${bestHit.hit.provider} — accepted below bar (${bestHit.score}%, Real-footage-only)`, { stage: "visual" });
+      return res;
+    } catch (e) {
+      log(runId, "debug", `Beat ${beat.index}: best-effort candidate failed to download (${(e as Error).message.slice(0, 80)})`, { stage: "visual" });
+    }
+  }
+
+  // Last-ditch (strict): every attempt's pool came back EMPTY. The usual cause is
+  // usedIds exhaustion — the matches exist but other beats took them. Re-gather
+  // ignoring usedIds and accept a REPEAT: the same footage twice is still real, and
+  // this picks the most RELEVANT repeat (vs the pipeline's positionally-nearest one).
+  if (strict && !bestHit) {
+    const wideQuery = broadenQuery(baseQuery, 1);
+    let pool = await gatherCandidates(runId, wideQuery, beatDurSec, NO_USED_FILTER);
+    if (realMedia === "image" || realMedia === "video") pool = pool.filter((h) => h.kind === realMedia);
+    if (pool.length > 0) {
+      const scored = await scoreAndPick(runId, beat.index, query, beat.text, videoContext, pool);
+      const ranked = [...scored].sort((a, b) => b.score - a.score || rankKey(b) - rankKey(a));
+      for (const cand of ranked) {
+        try {
+          const res = await materialize(runId, beat, cand.hit, beatDurSec, outPath, resolution, { relaxDims: true });
+          log(runId, "info", `Beat ${beat.index}: real ${res.kind} via ${cand.hit.provider} — accepted a repeat (${cand.score}%, Real-footage-only; no unused footage left)`, { stage: "visual" });
+          return res;
+        } catch {
+          /* try the next candidate */
+        }
+      }
+    }
+  }
+
+  log(runId, "warn", `Beat ${beat.index}: real retrieval exhausted after ${maxAttempts} attempts — ${strict ? "no real media reachable (Real-footage-only)" : "routing to AI"} (bestScore=${bestSeen ? bestSeen.score : "n/a"}, bestProvider=${bestSeen ? bestSeen.provider : "—"}, finalQuery="${lastSearchQuery}")`, { stage: "visual" });
   return null;
 }
 
@@ -2417,7 +2962,10 @@ async function acquireAi(
   outPath: string,
   aiStyle?: string,
   resolution?: string,
-  videoContext?: string
+  videoContext?: string,
+  // Set ONLY on the AI-fallback path (a real beat with no footage), from FALLBACK_AI_MEDIA.
+  // "image"/"video" pin the media; undefined = normal AI mode, media resolved as always.
+  mediaOverride?: "image" | "video"
 ): Promise<VisualResult> {
   const provider = (getSetting("AI_PROVIDER") || "kie").toLowerCase();
   const style = (aiStyle ?? getSetting("AI_IMAGE_STYLE")) || "";
@@ -2457,7 +3005,7 @@ async function acquireAi(
   // honors the image/video/auto media mode and runs the same scoring/regen loop.
   // Returns null if it produced nothing (caller falls through); never throws.
   const tryMagnific = async (): Promise<VisualResult | null> => {
-    const { media, reason } = resolveAiMedia(beat);
+    const { media, reason } = resolveAiMedia(beat, mediaOverride);
     log(runId, "debug", `Beat ${beat.index}: Magnific media = ${media} (reason=${reason})`, { stage: "visual" });
     if (media === "video") {
       try {
@@ -2505,6 +3053,50 @@ async function acquireAi(
     return null;
   };
 
+  // GPT Image — image-only engine (no video model), so it ignores the AI-media mode
+  // entirely and always produces a still + Ken Burns. Same score/regen loop and the
+  // same threshold as every other backend.
+  if (provider === "gpt") {
+    let best: { path: string; score: number } | null = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const tmpImg = path.join(os.tmpdir(), `gpt_${runId.slice(0, 8)}_${beat.index}_${attempt}.png`);
+      try {
+        await generateGptImage(runId, buildPrompt(VARIANTS[attempt % VARIANTS.length]), aspect, tmpImg);
+        recordGptImage(runId); // Cost Monitoring — every generated image is billed (incl. regens)
+      } catch (e) {
+        log(runId, "debug", `Beat ${beat.index}: GPT Image gen failed (${(e as Error).message.slice(0, 80)})`, { stage: "visual" });
+        if (attempt < maxAttempts - 1) await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+        continue;
+      }
+      const score = maxAttempts === 1 ? 100 : await scoreLocalImage(runId, beat.index, gateQuery, beat.text, videoContext, tmpImg);
+      if (!best || score > best.score) {
+        if (best) { try { fs.unlinkSync(best.path); } catch {} }
+        best = { path: tmpImg, score };
+      } else {
+        try { fs.unlinkSync(tmpImg); } catch {}
+      }
+      if (score >= threshold) break;
+      if (attempt < maxAttempts - 1) {
+        log(runId, "info", `Beat ${beat.index}: GPT Image scored ${score}% (<${threshold}) — regenerating ${attempt + 1}/${maxAttempts - 1}`, { stage: "visual" });
+      }
+    }
+    if (best) {
+      kenBurns(best.path, outPath, beatDurSec, beat.index % 2 === 1, resolution);
+      try { fs.unlinkSync(best.path); } catch {}
+      log(runId, "info", `Beat ${beat.index}: AI still via GPT Image + Ken Burns — match ${best.score}%`, { stage: "visual" });
+      return { path: outPath, kind: "ai", provider: "gpt-image" };
+    }
+    // GPT Image is normally the ONLY configured engine. Falling through to the
+    // 69labs/Grok floor would then fail with a confusing "LABS69_API_KEY is not set",
+    // so only fall through when another backend can actually run; otherwise throw a
+    // clear error → the pipeline reuses a neighbouring visual for this beat.
+    const haveFallback = magnificConfigured() || Boolean(getSetting("KIE_API_KEY")) || Boolean(getSetting("LABS69_API_KEY"));
+    if (!haveFallback) {
+      throw new Error(`GPT Image produced nothing after ${maxAttempts} attempts (no other AI provider configured)`);
+    }
+    log(runId, "warn", `Beat ${beat.index}: GPT Image produced nothing after ${maxAttempts} attempts — falling back to another AI engine`, { stage: "visual" });
+  }
+
   if (provider === "magnific") {
     if (magnificConfigured()) {
       const r = await tryMagnific();
@@ -2520,7 +3112,7 @@ async function acquireAi(
   }
 
   if (provider === "kie") {
-    const { media, reason } = resolveAiMedia(beat);
+    const { media, reason } = resolveAiMedia(beat, mediaOverride);
     log(runId, "debug", `Beat ${beat.index}: AI media = ${media} (reason=${reason})`, { stage: "visual" });
     if (media === "video") {
       // On any Veo failure (safety block, transient 500, timeout) DON'T lose the
@@ -2534,6 +3126,14 @@ async function acquireAi(
         log(runId, "info", `Beat ${beat.index}: AI video via kie.ai/Veo`, { stage: "visual" });
         return { path: outPath, kind: "ai", provider: "kie:veo" };
       } catch (e) {
+        // "Videos only" fallback (mediaOverride==="video") means the operator asked for
+        // AI video and NOT images — so don't quietly produce a still here. Rethrow → the
+        // pipeline reuses a neighbouring visual for this beat instead. Normal AI-video
+        // mode (no override) keeps the beat-saving image fallthrough, byte-identical.
+        if (mediaOverride === "video") {
+          log(runId, "warn", `Beat ${beat.index}: AI video (Veo) failed (${(e as Error).message.slice(0, 160)}) — Videos-only fallback, refusing to drop to an image`, { stage: "visual" });
+          throw e;
+        }
         log(runId, "warn", `Beat ${beat.index}: AI video (Veo) failed (${(e as Error).message.slice(0, 160)}) — falling back to AI image`, { stage: "visual" });
         // fall through to the nano-banana image branch (no rethrow, no return)
       }
@@ -2585,7 +3185,7 @@ async function acquireAi(
   // produced nothing — provider is still "kie", so we skip straight to the video
   // engine below as a last resort.)
   if (provider === "69labs") {
-    const { media, reason } = resolveAiMedia(beat);
+    const { media, reason } = resolveAiMedia(beat, mediaOverride);
     log(runId, "debug", `Beat ${beat.index}: AI media = ${media} (reason=${reason})`, { stage: "visual" });
     if (media === "image") {
       // 69labs still → score → regenerate if weak (mirrors the kie nano-banana path).
@@ -2634,6 +3234,20 @@ async function acquireAi(
     log(runId, "warn", `Beat ${beat.index}: Magnific fallback produced nothing — falling back to 69labs/Grok`, { stage: "visual" });
   }
 
+  // AI-fallback "Images only" (mediaOverride === "image") means never an AI video — not even
+  // as a last resort. Every image backend above (kie/69labs/Magnific, incl. the Magnific
+  // fallback) produced nothing, and the universal 69labs/Grok floor below is text-to-VIDEO
+  // (animateScene with a null keyframe). Reaching it would silently bill an expensive AI video
+  // and break this setting's core promise ("Cheapest — never AI video"). Refuse and throw → the
+  // pipeline reuses a neighbouring visual for this beat, exactly like the Veo "Videos only"
+  // guard above. Normal AI mode and "both"/"video" fallback are unaffected: there mediaOverride
+  // is undefined or "video", so this guard is skipped and the floor runs as before.
+  if (mediaOverride === "image") {
+    throw new Error(
+      `AI fallback is "Images only" but no AI image could be generated for beat ${beat.index} — refusing to fall back to an AI video; the beat will reuse a neighbouring visual`
+    );
+  }
+
   // 69labs / Grok text-to-video (reuses the existing engine + retries).
   const pseudo: Scene = {
     index: beat.index,
@@ -2659,19 +3273,24 @@ export async function acquireVisual(
   beat: Beat,
   outPath: string,
   usedIds: Set<string>,
-  opts: { aiStyle?: string; resolution?: string; videoContext?: string; topicPool?: TopicPool } = {}
+  opts: { aiStyle?: string; resolution?: string; videoContext?: string; topicPool?: TopicPool; strictReal?: boolean } = {}
 ): Promise<VisualResult> {
   // A cancelled run must not start ANY new per-beat work (not even a free stock
   // search or a billable AI generation). This runs when pLimit opens a slot for
   // this beat's thunk — i.e. after the user may have already cancelled.
   checkCancelled(runId);
   const beatDurSec = Math.max(0.8, (beat.endMs - beat.startMs) / 1000);
+  // Real-footage-only: this beat must never reach acquireAi() below. The guarantee is
+  // structural (control flow), NOT score-based — so it holds regardless of what any
+  // relevance threshold is set to. Only ever true for real-sourced beats in "real"
+  // visual mode; ai/mix beats are untouched.
+  const strict = opts.strictReal === true && beat.source === "real";
   if (beat.source === "real") {
     // Stock-impossibility detector: skip real retrieval for queries stock libraries
     // can't satisfy (chemistry/process abstractions). Product/entity queries exempt.
     const stockQuery = visualPromptToQuery(beat.visualQuery || beat.text);
     const aiReason = getAiPreferenceReason(stockQuery);
-    if (aiReason) {
+    if (aiReason && !strict) {
       log(runId, "debug", `Beat ${beat.index}: routing to AI (shouldPreferAi: keyword="${aiReason}")`, { stage: "visual" });
     } else {
       // Patch 2.4b — modality routing: ARCHIVAL beats try YouTube first (old
@@ -2692,10 +3311,53 @@ export async function acquireVisual(
         const why = archival ? "footage_kind=archival" : contemporary ? "footage_kind=contemporary (YT_PREFER)" : "legacy entity proxy";
         log(runId, "debug", `Beat ${beat.index}: YouTube-first (${why})`, { stage: "visual" });
       }
-      const real = await acquireReal(runId, beat, beatDurSec, outPath, usedIds, opts.resolution, opts.videoContext, youtubeFirst, opts.topicPool);
+      const real = await acquireReal(runId, beat, beatDurSec, outPath, usedIds, opts.resolution, opts.videoContext, youtubeFirst, opts.topicPool, strict);
       if (real) return real;
       // Reason (poolIsWeak / exhausted-after-3-attempts) is logged inside acquireReal.
     }
   }
-  return acquireAi(runId, beat, beatDurSec, outPath, opts.aiStyle, opts.resolution, opts.videoContext);
+
+  // Real-footage-only: acquireReal exhausted every strategy AND found zero candidates
+  // (an empty pool every attempt — not "scored too low"; a low score would already have
+  // been accepted). That means no real media was REACHABLE: providers erroring or
+  // rate-limited, or REAL_MEDIA=image/video filtering the pool to nothing. Broadening
+  // cannot fix either, so retrying forever would hang the run while holding a pLimit
+  // slot. Rate limits are usually transient → wait once, re-run the whole ladder, then
+  // give up WITHOUT generating AI: throwing hands the beat to the pipeline's existing
+  // neighbour-reuse (studio-pipeline "No black screens"), which in this mode carries
+  // over real footage.
+  if (strict) {
+    log(runId, "warn", `Beat ${beat.index}: no real media found — waiting ${Math.round(STRICT_RETRY_DELAY_MS / 1000)}s and retrying (Real-footage-only, never AI)`, { stage: "visual" });
+    await new Promise((r) => setTimeout(r, STRICT_RETRY_DELAY_MS));
+    checkCancelled(runId); // the wait may have spanned a cancellation
+    const stockQuery = visualPromptToQuery(beat.visualQuery || beat.text);
+    const retry = await acquireReal(runId, beat, beatDurSec, outPath, usedIds, opts.resolution, opts.videoContext, false, opts.topicPool, true);
+    if (retry) return retry;
+    throw new Error(
+      `Real-footage-only: no real media reachable for beat ${beat.index} ("${stockQuery}") after retry — refusing to generate AI; the beat will reuse a neighbouring real visual`
+    );
+  }
+
+  // AI FALLBACK media gate. We only reach here for a real-sourced beat when real footage
+  // could not be found (acquireReal returned null, or the stock-impossibility detector
+  // routed it to AI) — i.e. THIS is the fallback the operator wants to constrain. A
+  // planned-AI beat (beat.source === "ai") also lands here, and must NOT be constrained:
+  // that is normal AI mode. So the override is keyed strictly on beat.source.
+  const mediaOverride = beat.source === "real" ? fallbackAiMedia() : undefined;
+  return acquireAi(runId, beat, beatDurSec, outPath, opts.aiStyle, opts.resolution, opts.videoContext, mediaOverride);
+}
+
+/**
+ * The media an AI *fallback* may generate, from FALLBACK_AI_MEDIA:
+ *   "image" (default, cheapest) → never an AI video on the fallback path
+ *   "video"                     → AI video only
+ *   "both"                      → today's un-gated behaviour (returns undefined = no constraint)
+ * Anything unset/unrecognized is treated as "image" — the safe, cheap direction, since the
+ * whole point of this setting is to stop fallback silently running up AI-video cost.
+ */
+function fallbackAiMedia(): "image" | "video" | undefined {
+  const v = (getSetting("FALLBACK_AI_MEDIA") || "image").toLowerCase();
+  if (v === "both") return undefined;
+  if (v === "video") return "video";
+  return "image";
 }

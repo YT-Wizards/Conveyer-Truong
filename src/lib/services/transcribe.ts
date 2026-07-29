@@ -2,9 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { getSetting } from "../settings";
 import { resolveFfmpeg } from "../ffmpeg-bin";
 import { log } from "../logger";
+import { groqApiKeys, groqTranscribe } from "./groq-keys";
 
 /**
  * Media transcription for AVATAR MODE.
@@ -51,8 +51,8 @@ function extractAudio(inputPath: string, outPath: string): void {
  * Returns sentence-level segments (start/end ms + text) plus total duration.
  */
 export async function transcribeMedia(filePath: string, runId?: string): Promise<MediaTranscript> {
-  const apiKey = getSetting("GROQ_API_KEY");
-  if (!apiKey) {
+  const keys = groqApiKeys();
+  if (keys.length === 0) {
     throw new Error(
       "GROQ_API_KEY is not set — required to transcribe the avatar video. Paste it in /settings."
     );
@@ -67,25 +67,21 @@ export async function transcribeMedia(filePath: string, runId?: string): Promise
 
   try {
     const buffer = fs.readFileSync(tmpAudio);
-    const blob = new Blob([buffer], { type: "audio/mpeg" });
-    const fd = new FormData();
-    fd.append("file", blob, "audio.mp3");
-    fd.append("model", "whisper-large-v3");
-    fd.append("response_format", "verbose_json");
-    fd.append("timestamp_granularities[]", "segment");
 
     if (runId) {
-      log(runId, "info", `Transcribing with Groq Whisper (whisper-large-v3)`, { stage: "transcribe" });
+      const pool = keys.length > 1 ? `, ${keys.length}-key pool` : "";
+      log(runId, "info", `Transcribing with Groq Whisper (whisper-large-v3${pool})`, { stage: "transcribe" });
     }
-    const r = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}` },
-      body: fd,
-    });
-    if (!r.ok) {
-      throw new Error(`Groq Whisper ${r.status}: ${(await r.text()).slice(0, 300)}`);
-    }
-    const json = (await r.json()) as {
+    // groqTranscribe rotates through the key pool on rate-limit / bad key / 5xx.
+    // The form is rebuilt per attempt because fetch consumes the FormData body.
+    const json = (await groqTranscribe(() => {
+      const fd = new FormData();
+      fd.append("file", new Blob([buffer], { type: "audio/mpeg" }), "audio.mp3");
+      fd.append("model", "whisper-large-v3");
+      fd.append("response_format", "verbose_json");
+      fd.append("timestamp_granularities[]", "segment");
+      return fd;
+    })) as {
       segments?: { start: number; end: number; text: string }[];
       duration?: number;
     };

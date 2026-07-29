@@ -22,6 +22,26 @@ export function parseResolution(res: string | undefined): { w: number; h: number
 }
 
 /**
+ * Throw unless ffmpeg can FULLY decode the still. A corrupt image (e.g. a
+ * truncated PNG from an AI gateway) fed to `-loop 1` makes ffmpeg retry the
+ * decode forever at 100% CPU — and since kenBurns runs it synchronously, that
+ * froze the entire server once (run b98858a9). ffprobe is not enough: it reads
+ * the header, which survives truncation; only a full decode catches it.
+ */
+export function assertStillDecodable(imagePath: string): void {
+  const r = spawnSync(
+    ffmpegBin(),
+    ["-v", "error", "-xerror", "-i", imagePath, "-f", "null", "-"],
+    { stdio: "pipe", timeout: 30_000, killSignal: "SIGKILL" }
+  );
+  if (r.status !== 0) {
+    throw new Error(
+      `undecodable still image (${imagePath}): ${(r.stderr?.toString() ?? r.error?.message ?? "").slice(-300)}`
+    );
+  }
+}
+
+/**
  * Render `imagePath` → `outPath` as a `durationSec` clip with a gentle zoom.
  * `zoomOut` flips the direction (pull back instead of push in).
  * `resolutionStr` ("WxH") overrides the global VIDEO_RESOLUTION when provided.
@@ -51,6 +71,8 @@ export function kenBurns(
   const filter =
     `scale=8000:-1,zoompan=${z}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${w}x${h}:fps=${fps},format=yuv420p`;
 
+  assertStillDecodable(imagePath);
+
   const r = spawnSync(
     ffmpegBin(),
     [
@@ -69,9 +91,14 @@ export function kenBurns(
       "-movflags", "+faststart",
       "-y", outPath,
     ],
-    { stdio: "pipe" }
+    // The timeout is a hard backstop, not a tuning knob: a healthy render of even a
+    // 20s beat finishes in well under a minute, and anything still running after 4
+    // minutes is wedged — better a thrown error (the beat degrades) than a
+    // spawnSync that blocks the whole server's event loop indefinitely.
+    { stdio: "pipe", timeout: 240_000, killSignal: "SIGKILL" }
   );
   if (r.status !== 0) {
-    throw new Error(`Ken Burns ffmpeg failed (rc=${r.status}): ${(r.stderr?.toString() ?? "").slice(-400)}`);
+    const why = r.error?.message ?? (r.signal ? `killed by ${r.signal} (timeout)` : `rc=${r.status}`);
+    throw new Error(`Ken Burns ffmpeg failed (${why}): ${(r.stderr?.toString() ?? "").slice(-400)}`);
   }
 }
