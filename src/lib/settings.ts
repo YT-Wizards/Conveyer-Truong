@@ -133,6 +133,7 @@ export const SETTING_KEYS = [
   "GOOGLE_CSE_KEY",            // Google Programmable Search (Custom Search JSON API) key — web image search ("web" source)
   "GOOGLE_CSE_CX",             // Google Programmable Search engine id (cx) — must have Image search ON
   "SERPHOUSE_API_KEY",         // SERPHouse (serphouse.com) bearer token — Bing image results ("serphouse" source)
+  "STRICT_RETRY_DELAY_SEC",    // Real-footage-only: wait before the single ladder retry when all providers came back empty. Default 30 (clamped 0–300). The beat holds a concurrency slot while waiting.
   "AVATAR_BACKGROUND",         // HeyGen avatar background color (hex) + placeholder color
   "VISUAL_CONCURRENCY",        // parallel b-roll fetch/gen jobs (default 3)
   "AVATAR_CONCURRENCY",        // parallel HeyGen avatar-clip jobs (default 2)
@@ -147,7 +148,9 @@ export const SETTING_KEYS = [
   "GPT_IMAGE_API_KEY",         // Bearer key for the OpenAI-compatible gateway
   "GPT_IMAGE_BASE_URL",        // gateway base URL (DEFAULT https://v98store.com/v1)
   "GPT_IMAGE_MODEL",           // image model id (DEFAULT gpt-image-2)
-  "GPT_IMAGE_RETRIES",         // retries on transient failures before giving up. Default 3 (clamped 1–6).
+  "GPT_IMAGE_RETRIES",         // retries on transient failures before giving up. Default 2 (clamped 1–6).
+  "GPT_IMAGE_QUALITY",         // low | medium | high | auto. DEFAULT medium — unset, gateways render at the slowest top tier. Blank = omit the field (gateways that reject unknown params).
+  "GPT_IMAGE_TIMEOUT_SEC",     // per-request deadline in seconds. Default 120 (clamped 30–600). The old fixed 180s compounded with retries+regens to ~45 min on one beat.
   "KIE_API_KEY",               // kie.ai API key (nano-banana images, Veo video)
   "KIE_IMAGE_MODEL",           // kie.ai image model id (nano-banana)
   "KIE_VIDEO_MODEL",           // kie.ai video model id (Veo)
@@ -470,7 +473,10 @@ export const DEFAULTS: Record<SettingKey, string> = {
   GPT_IMAGE_API_KEY: "",
   GPT_IMAGE_BASE_URL: "https://v98store.com/v1",
   GPT_IMAGE_MODEL: defaultAiModel("gpt", "image"), // = "gpt-image-2"
-  GPT_IMAGE_RETRIES: "3",
+  GPT_IMAGE_RETRIES: "2",
+  GPT_IMAGE_QUALITY: "medium",
+  GPT_IMAGE_TIMEOUT_SEC: "120",
+  STRICT_RETRY_DELAY_SEC: "30",
   KIE_API_KEY: "",
   KIE_IMAGE_MODEL: defaultAiModel("kie", "image"), // = "google/nano-banana"
   KIE_VIDEO_MODEL: defaultAiModel("kie", "video"), // = "veo3_fast"

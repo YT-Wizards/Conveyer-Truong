@@ -122,9 +122,9 @@ export async function POST(req: Request) {
     const ready = found && found.status === "ready" && found.heygen_id;
     if (!ready) {
       if (explicit) {
-        const reason = !found ? "introuvable" : `pas encore prêt (statut : ${found.status})`;
+        const reason = !found ? "not found" : `not ready yet (status: ${found.status})`;
         return NextResponse.json(
-          { error: `L'avatar sélectionné est ${reason}. Attendez qu'il soit prêt.` },
+          { error: `The selected avatar is ${reason}. Wait until it is ready.` },
           { status: 409 }
         );
       }
@@ -158,9 +158,9 @@ export async function POST(req: Request) {
         return NextResponse.json(
           {
             error:
-              `L'avatar « ${avatar.name} » n'existe plus sur votre compte HeyGen — il y a été supprimé. ` +
-              `Recréez-le dans Avatars, ou choisissez-en un autre. ` +
-              `(Sans cela, la vidéo serait générée sans avatar.)`,
+              `The avatar "${avatar.name}" no longer exists on your HeyGen account — it was deleted there. ` +
+              `Re-create it in Avatars, or pick another one. ` +
+              `(Otherwise the video would be generated without an avatar.)`,
           },
           { status: 409 }
         );
@@ -194,11 +194,11 @@ export async function POST(req: Request) {
     const cap = await checkAvatarVSupport(avatar.heygen_id);
     if (!cap.ok || !cap.supported) {
       const why = !cap.ok
-        ? `Impossible de vérifier la compatibilité Avatar V (${cap.error}).`
-        : `L'avatar « ${avatar.name} » ne prend plus en charge Avatar V sur votre compte HeyGen.`;
+        ? `Could not verify Avatar V support (${cap.error}).`
+        : `The avatar "${avatar.name}" no longer supports Avatar V on your HeyGen account.`;
       if (explicit) {
         return NextResponse.json(
-          { error: `${why} La vidéo n'a pas été lancée — aucun coût engagé. Choisissez un autre avatar, ou réessayez.` },
+          { error: `${why} The video was NOT started — nothing was charged. Pick another avatar, or try again.` },
           { status: 409 }
         );
       }

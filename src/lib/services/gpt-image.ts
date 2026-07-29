@@ -20,8 +20,18 @@ import { assertStillDecodable } from "./ken-burns";
  */
 
 const DEFAULT_BASE = "https://v98store.com/v1";
-const REQUEST_TIMEOUT_MS = 180_000; // gpt-image-2 can take >60s for a 1536px render
 const DOWNLOAD_TIMEOUT_MS = 60_000;
+
+/**
+ * Per-request deadline. gpt-image can take >60s for a 1536px render, but run
+ * 3aebde5e showed the old fixed 180s × retries × regen attempts compounding to
+ * ~45 min on a single beat — so the deadline is operator-tunable and defaults
+ * lower. Clamped 30–600s.
+ */
+function requestTimeoutMs(): number {
+  const sec = Number(getSetting("GPT_IMAGE_TIMEOUT_SEC") || "120");
+  return Math.max(30, Math.min(600, Number.isFinite(sec) ? sec : 120)) * 1000;
+}
 
 function gptKey(): string {
   const k = getSetting("GPT_IMAGE_API_KEY");
@@ -105,7 +115,12 @@ export async function generateGptImage(
   outPath: string
 ): Promise<void> {
   const model = getSetting("GPT_IMAGE_MODEL") || defaultAiModel("gpt", "image");
-  const retries = Math.max(1, Math.min(6, Number(getSetting("GPT_IMAGE_RETRIES") || "3")));
+  const retries = Math.max(1, Math.min(6, Number(getSetting("GPT_IMAGE_RETRIES") || "2")));
+  // Without an explicit quality most gpt-image gateways default to the HIGHEST
+  // tier — the slowest render path, and the main reason requests blew the old
+  // 180s deadline. "medium" is visually fine for b-roll; blank = omit the field
+  // (for gateways that reject unknown params).
+  const quality = (getSetting("GPT_IMAGE_QUALITY") ?? "medium").trim();
   let lastErr: Error | null = null;
 
   for (let attempt = 1; attempt <= retries; attempt++) {
@@ -122,18 +137,22 @@ export async function generateGptImage(
           prompt: prompt.slice(0, 5000),
           n: 1,
           size: toGptSize(aspectRatio),
+          ...(quality ? { quality } : {}),
         }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(requestTimeoutMs()),
       });
       const text = await r.text();
       if (!r.ok) {
-        // Body may still carry a structured error — prefer its message.
+        // Body may still carry a structured error — prefer its message, but
+        // never lose the HTTP status when the body is not JSON.
+        let msg = `GPT Image HTTP ${r.status}: ${text.slice(0, 200)}`;
         try {
           parseImages(text);
         } catch (inner) {
-          throw inner;
+          const m = (inner as Error).message;
+          if (!m.includes("non-JSON")) msg = m;
         }
-        throw new Error(`GPT Image HTTP ${r.status}: ${text.slice(0, 200)}`);
+        throw new Error(msg);
       }
       const j = parseImages(text);
       const first = j.data?.[0];

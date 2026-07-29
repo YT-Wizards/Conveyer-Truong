@@ -413,9 +413,14 @@ async function googleCseSearch(query: string): Promise<ProviderHit[]> {
  * `lang` must be a Bing locale (`en-US`; plain `en` is a 400) and `loc` is
  * required.
  */
+// SERPHouse quota/rate-limit cooldown: on a 429 (or 402 plan-exhausted) stop
+// calling for a window instead of paying a failing round-trip on every beat —
+// at 4h-video scale (~3k beats) that is thousands of doomed requests.
+let serphouseCooldownUntil = 0;
+
 async function serphouseSearch(query: string): Promise<ProviderHit[]> {
   const key = getSetting("SERPHOUSE_API_KEY");
-  if (!key) return [];
+  if (!key || Date.now() < serphouseCooldownUntil) return [];
   const resp = await fetch("https://api.serphouse.com/bing-image", {
     method: "POST",
     headers: {
@@ -432,8 +437,15 @@ async function serphouseSearch(query: string): Promise<ProviderHit[]> {
         loc: "United States",
       },
     }),
+    // A hung socket would otherwise hold this beat's pLimit slot forever.
+    signal: AbortSignal.timeout(20_000),
   });
-  if (!resp.ok) throw new Error(`SERPHouse ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
+  if (!resp.ok) {
+    if (resp.status === 429 || resp.status === 402) {
+      serphouseCooldownUntil = Date.now() + 60_000;
+    }
+    throw new Error(`SERPHouse ${resp.status}: ${(await resp.text()).slice(0, 200)}`);
+  }
   const j = (await resp.json()) as Record<string, unknown>;
   return parseSerphouseImages(j).slice(0, 20);
 }
@@ -1435,12 +1447,22 @@ const VIDEO_MATCH_THRESHOLD = 75;
 const IMAGE_MATCH_THRESHOLD = 80;
 // Real-footage-only: pause before the single ladder retry. An all-providers-empty pool is
 // usually a rate-limit spike rather than a true absence of footage, and this is the only
-// cause a wait can fix. Bounded on purpose — the beat holds a pLimit slot while it waits.
-const STRICT_RETRY_DELAY_MS = 30_000;
+// cause a wait can fix. Bounded on purpose — the beat holds a pLimit slot while it waits;
+// on long-form runs (hundreds of hard beats) the operator may want it shorter.
+function strictRetryDelayMs(): number {
+  const sec = Number(getSetting("STRICT_RETRY_DELAY_SEC") || "30");
+  return Math.max(0, Math.min(300, Number.isFinite(sec) ? sec : 30)) * 1000;
+}
 const PROVIDER_WEIGHT: Record<string, number> = {
   pexels: 4,
   pixabay: 2,
   youtube: 1,
+  // Explicit 0 (not an omission): Bing image search is the accuracy workhorse for
+  // niche real-location queries (run 3aebde5e: serphouse matched 85–95% where
+  // wikimedia topped out at 65) — so it ranks above the curated-but-shallow PD
+  // sources, below real stock video. Licensing is the operator's responsibility,
+  // same as "web".
+  serphouse: 0,
   wikimedia: -1,
   openverse: -2,
   web: -3,
@@ -1458,6 +1480,7 @@ const PREFILTER_PROVIDER_WEIGHT: Record<string, number> = {
   pexels: 4,
   pixabay: 2,
   youtube: 1,
+  serphouse: 0, // explicit — see PROVIDER_WEIGHT rationale
   wikimedia: -1,
   openverse: -2,
   web: -3,
@@ -3327,8 +3350,9 @@ export async function acquireVisual(
   // neighbour-reuse (studio-pipeline "No black screens"), which in this mode carries
   // over real footage.
   if (strict) {
-    log(runId, "warn", `Beat ${beat.index}: no real media found — waiting ${Math.round(STRICT_RETRY_DELAY_MS / 1000)}s and retrying (Real-footage-only, never AI)`, { stage: "visual" });
-    await new Promise((r) => setTimeout(r, STRICT_RETRY_DELAY_MS));
+    const delayMs = strictRetryDelayMs();
+    log(runId, "warn", `Beat ${beat.index}: no real media found — waiting ${Math.round(delayMs / 1000)}s and retrying (Real-footage-only, never AI)`, { stage: "visual" });
+    await new Promise((r) => setTimeout(r, delayMs));
     checkCancelled(runId); // the wait may have spanned a cancellation
     const stockQuery = visualPromptToQuery(beat.visualQuery || beat.text);
     const retry = await acquireReal(runId, beat, beatDurSec, outPath, usedIds, opts.resolution, opts.videoContext, false, opts.topicPool, true);
