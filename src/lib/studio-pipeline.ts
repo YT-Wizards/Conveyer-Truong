@@ -10,11 +10,14 @@ import { pLimit } from "./plimit";
 import { checkCancelled, clearCancelled, CancelledError } from "./cancellation";
 import { APP_VERSION } from "./version";
 import { synthesizeVoiceover } from "./services/elevenlabs-voiceover";
+import { voiceoverFromFile } from "./services/voiceover-file";
 import { planBeats, type Beat } from "./services/studio-plan";
 import { acquireVisual, createTopicPool } from "./services/visual-source";
 import { generateAvatarClip, type AvatarHandle } from "./services/heygen-video";
+import { checkAvatarVSupport } from "./services/heygen-avatar";
 import { assembleStudioVideo, sliceAudio, decodeToWav, type RenderBeat } from "./services/studio-assemble";
-import { recordHeygen } from "./services/cost-ledger";
+import { recordHeygenEngine } from "./services/cost-ledger";
+import type { HeygenEngine } from "./pricing";
 import { beginRun, endRun } from "./run-lifecycle";
 
 /**
@@ -30,11 +33,18 @@ import { beginRun, endRun } from "./run-lifecycle";
 const updateRun = db.prepare(
   "UPDATE runs SET status = ?, output_path = ?, updated_at = datetime('now') WHERE id = ?"
 );
+/**
+ * Records what the run actually delivered ('avatar_all' | 'avatar_partial' | NULL).
+ * Always written on completion, NULL included: a Resume that finally renders the
+ * avatar must CLEAR an earlier degrade, or the run would keep warning about a
+ * problem it no longer has.
+ */
+const setDegraded = db.prepare("UPDATE runs SET degraded = ? WHERE id = ?");
 // Cost Monitoring — final video length, persisted once at completion (cost/min).
 const setDuration = db.prepare("UPDATE runs SET duration_sec = ? WHERE id = ?");
 const getConfigStmt = db.prepare("SELECT config_json FROM runs WHERE id = ?");
 const getAvatarSnapStmt = db.prepare(
-  "SELECT avatar_db_id, avatar_engine, avatar_heygen_id, avatar_image_key, avatar_use_iv, avatar_motion_prompt FROM runs WHERE id = ?"
+  "SELECT avatar_db_id, avatar_engine, avatar_heygen_id, avatar_image_key, avatar_use_iv, avatar_motion_prompt, avatar_api_engine FROM runs WHERE id = ?"
 );
 const getVoiceSnapStmt = db.prepare("SELECT preset_voice_id, voice_speed FROM runs WHERE id = ?");
 const getTitleStmt = db.prepare("SELECT title FROM runs WHERE id = ?");
@@ -49,6 +59,14 @@ interface StudioConfig {
   visualPrompt: string | undefined;
   /** Per-run dip-to-black toggle (Create Video → Advanced). undefined → global default. */
   sceneTransitions: boolean | undefined;
+  /**
+   * Real Footage fallback behavior (Create Video → Advanced), "real" mode only.
+   * "ai" (default) = today's behavior: a beat with no good real match falls back to AI.
+   * "strict" = Real footage only — never generate AI for this run's real beats.
+   * Snapshotted here rather than read from settings so Resume can't flip a finished
+   * run's mode mid-video (config_json is what resumeStudioPipeline replays).
+   */
+  realFallback: "ai" | "strict";
 }
 
 function readConfig(runId: string): StudioConfig {
@@ -68,7 +86,45 @@ function readConfig(runId: string): StudioConfig {
     format: typeof cfg.format === "string" && /^\d+\s*[x×]\s*\d+$/i.test(cfg.format) ? cfg.format.trim() : undefined,
     visualPrompt: typeof cfg.visualPrompt === "string" && cfg.visualPrompt.trim() ? cfg.visualPrompt.trim() : undefined,
     sceneTransitions: typeof cfg.sceneTransitions === "boolean" ? cfg.sceneTransitions : undefined,
+    // Only "strict" opts in; anything else (missing, unknown, older runs) = today's AI fallback.
+    realFallback: cfg.realFallback === "strict" ? "strict" : "ai",
   };
+}
+
+/**
+ * Real-footage-only is armed ONLY for a "real"-mode run that asked for it. Mix keeps its
+ * AI fallback (that's the point of mix) and ai-mode has no real beats to protect.
+ */
+function strictRealFor(cfg: StudioConfig): boolean {
+  return cfg.visualMode === "real" && cfg.realFallback === "strict";
+}
+
+/**
+ * What the run delivered, as a stored code. NULL = as planned.
+ *
+ * `dropped >= planned` rather than `===`: the two are counted at different moments and
+ * a future change could make dropped overshoot. "All of them failed" must not fall
+ * through to the milder "some of them" just because a count drifted.
+ */
+export function degradeCode(dropped: number, planned: number): "avatar_all" | "avatar_partial" | null {
+  if (dropped <= 0) return null;
+  return dropped >= planned ? "avatar_all" : "avatar_partial";
+}
+
+/**
+ * Decode the snapshotted avatar TYPE.
+ *
+ * This used to be `x === "photo_avatar_group" ? … : "talking_photo"` — an `else` that
+ * silently turned ANY unrecognized type into a talking photo, rendering (and billing)
+ * on something nobody chose.
+ *
+ * So: fail loudly instead. A run that can't be rendered correctly must stop, not
+ * improvise. (Avatar V is NOT a value here — it's the render ENGINE, and lives in
+ * `avatar_api_engine`; see decodeApiEngine.)
+ */
+export function decodeEngine(raw: string | null): AvatarHandle["engine"] {
+  if (raw === "talking_photo" || raw === "photo_avatar_group") return raw;
+  throw new Error(`Unknown avatar engine "${raw}" on this run — refusing to guess how to render it.`);
 }
 
 function readAvatar(runId: string): (AvatarHandle & { dbId: number }) | null {
@@ -80,20 +136,73 @@ function readAvatar(runId: string): (AvatarHandle & { dbId: number }) | null {
         avatar_image_key: string | null;
         avatar_use_iv: string | null;
         avatar_motion_prompt: string | null;
+        avatar_api_engine: string | null;
       }
     | undefined;
   if (!row?.avatar_db_id || !row.avatar_heygen_id) return null;
   return {
     dbId: row.avatar_db_id,
-    engine: row.avatar_engine === "photo_avatar_group" ? "photo_avatar_group" : "talking_photo",
+    engine: decodeEngine(row.avatar_engine),
     heygenId: row.avatar_heygen_id,
     imageKey: row.avatar_image_key,
     useAvatarIv: row.avatar_use_iv === "1",
     motionPrompt: row.avatar_motion_prompt,
+    apiEngine: decodeApiEngine(row.avatar_api_engine),
   };
 }
 
-export async function runStudioPipeline(runId: string, script: string): Promise<void> {
+/**
+ * Decode the snapshotted render engine. Strict, like decodeEngine: an unrecognized
+ * value must NOT quietly become "not Avatar V", because that renders on v2 — a
+ * different engine, a different price, and exactly the silent substitution the whole
+ * feature is built to avoid. NULL is the only legitimate "v2" answer.
+ */
+export function decodeApiEngine(raw: string | null): "avatar_v" | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (raw === "avatar_v") return "avatar_v";
+  throw new Error(`Unknown avatar api_engine "${raw}" on this run — refusing to guess which engine to render with.`);
+}
+
+/** The engine this run bills at — the one it actually renders with. */
+export function billingEngine(avatar: Pick<AvatarHandle, "apiEngine" | "useAvatarIv">): HeygenEngine {
+  if (avatar.apiEngine === "avatar_v") return "avatar_v";
+  return avatar.useAvatarIv ? "avatar_iv" : "unlimited";
+}
+
+/**
+ * One live Avatar V eligibility check, for an execution that did NOT come through
+ * /api/studio (i.e. Resume). Throws — failing the run — rather than rendering on
+ * another engine: an ineligible avatar would 400 on every beat anyway, and "fall back
+ * to Avatar IV" would silently deliver a different engine at a different price.
+ *
+ * No-op for v2 runs, so the resume path is untouched for Avatar IV / Legacy.
+ */
+async function assertAvatarVStillEligible(runId: string, avatar: AvatarHandle | null): Promise<void> {
+  if (avatar?.apiEngine !== "avatar_v") return;
+  const cap = await checkAvatarVSupport(avatar.heygenId);
+  if (cap.ok && cap.supported) {
+    log(runId, "info", "Avatar V still supported for this avatar — resuming", { stage: "avatar_video" });
+    return;
+  }
+  throw new Error(
+    cap.ok
+      ? "This avatar no longer supports Avatar V on your HeyGen account, so this run cannot be resumed as it was created. Nothing was regenerated. Create a new video with an eligible avatar."
+      : `Could not verify Avatar V support before resuming (${cap.error}). Nothing was regenerated — try again.`
+  );
+}
+
+/**
+ * @param voiceoverUploadPath  When set, the operator supplied a finished narration and
+ *   `script` is empty: the voiceover is INGESTED from this file instead of synthesized.
+ *   That is the only difference between the two modes — planning, avatar rendering,
+ *   visual acquisition and assembly below are shared verbatim. Omitted (script mode) every
+ *   branch it guards is skipped, so the path through this function is unchanged.
+ */
+export async function runStudioPipeline(
+  runId: string,
+  script: string,
+  voiceoverUploadPath?: string
+): Promise<void> {
   const runDir = getRunDir(runId);
   const audioDir = path.join(runDir, "audio");
   const brollDir = path.join(runDir, "broll");
@@ -109,31 +218,45 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
     // and summarized in one PERF log line at the end.
     const tStart = Date.now();
     const cfg = readConfig(runId);
+    const strictReal = strictRealFor(cfg);
     const avatar = readAvatar(runId);
     log(
       runId,
       "info",
-      `Pipeline started (v${APP_VERSION}) · mode=${cfg.visualMode} · ${cfg.secondsPerVisual}s/visual · avatar=${avatar ? `${cfg.avatarPercent}%` : "none"} · real=${cfg.realPercent}%`,
+      `Pipeline started (v${APP_VERSION}) · mode=${cfg.visualMode} · ${cfg.secondsPerVisual}s/visual · avatar=${avatar ? `${cfg.avatarPercent}%` : "none"} · real=${cfg.realPercent}%${strictReal ? " · real-footage-only (never AI)" : ""}`,
       { stage: "pipeline" }
     );
 
-    if (!script.trim()) throw new Error("Script is empty — paste a script on the New Video page.");
+    // An uploaded voiceover legitimately has no script; otherwise this is the original guard.
+    if (!voiceoverUploadPath && !script.trim()) {
+      throw new Error("Script is empty — paste a script on the New Video page.");
+    }
 
     // Preflight: ffmpeg must be usable BEFORE we spend on voiceover / HeyGen. Fails
     // fast with an actionable message instead of a cryptic mid-run "rc=null" crash
     // after credits are already burned. (No-op cost: a single `ffmpeg -version`.)
     assertFfmpegAvailable();
 
-    // 1. ElevenLabs voiceover (+ word timings).
-    const voiceRow = getVoiceSnapStmt.get(runId) as { preset_voice_id: string | null; voice_speed: number | null } | undefined;
-    const voiceover = await synthesizeVoiceover(runId, script, audioDir, {
-      voiceOverride: voiceRow?.preset_voice_id ?? null,
-      speedOverride: voiceRow?.voice_speed ?? null,
-    });
+    // 1. Voiceover (+ word timings). THE ONLY POINT THE TWO MODES DIFFER: either we
+    // synthesize the script, or we ingest the operator's recording. Both return the same
+    // `Voiceover` { filePath, durationSec, words }, and everything below consumes only
+    // that — so no planning, avatar or assembly logic is duplicated or branched.
+    let voiceover;
+    if (voiceoverUploadPath) {
+      voiceover = await voiceoverFromFile(runId, voiceoverUploadPath, audioDir);
+    } else {
+      const voiceRow = getVoiceSnapStmt.get(runId) as { preset_voice_id: string | null; voice_speed: number | null } | undefined;
+      voiceover = await synthesizeVoiceover(runId, script, audioDir, {
+        voiceOverride: voiceRow?.preset_voice_id ?? null,
+        speedOverride: voiceRow?.voice_speed ?? null,
+      });
+    }
     const tVoice = Date.now();
     fs.writeFileSync(path.join(runDir, "words.json"), JSON.stringify(voiceover.words, null, 2), "utf-8");
     checkCancelled(runId);
     if (voiceover.words.length === 0) {
+      // voiceoverFromFile already fails loudly on empty transcription, so this can only be
+      // the TTS path — keep its original message rather than making it vaguer for both.
       throw new Error("ElevenLabs returned no word timings — cannot place visuals. Check the API key / model.");
     }
 
@@ -184,7 +307,12 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
     const topicPool = createTopicPool();
     // One-line topic of the whole video — passed to the footage scorer so a clip
     // must fit the overall context, not just its own sentence.
-    const videoContext = script.replace(/\s+/g, " ").trim().slice(0, 400);
+    // One-line topic of the whole video. An uploaded voiceover has no script, so the
+    // narration is rebuilt from the transcribed words — the same text, just recovered
+    // rather than typed. In script mode `script` is non-empty (guarded above), so this
+    // resolves to `script` and the expression is byte-identical to what it was.
+    const contextSource = script.trim() ? script : voiceover.words.map((w) => w.word).join(" ");
+    const videoContext = contextSource.replace(/\s+/g, " ").trim().slice(0, 400);
 
     // Observability only (Patch 2.0b): realized visual source per beat, keyed by
     // beat.index. "real" = stock/footage hit (res.kind !== "ai"), "ai" = generated
@@ -192,6 +320,15 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
     // visual) or failed retrieval and were filled from a neighbour (failed_or_reused).
     // Writing from the parallel .map callbacks is safe — JS is single-threaded.
     const actualSource = new Map<number, "real" | "ai">();
+
+    /**
+     * Avatar beats the plan asked for, counted BEFORE the loop: a beat that fails is
+     * rewritten to `layout = "broll"` in the catch below, so counting afterwards would
+     * report zero avatar beats were ever wanted — the failure would erase its own
+     * evidence. `avatarDropped` is what the final line reports on.
+     */
+    const avatarPlanned = beats.filter((b) => b.layout === "avatar" || b.layout === "split").length;
+    let avatarDropped = 0;
 
     // Promise.allSettled (not Promise.all): when the run is cancelled mid-batch,
     // beats reject with CancelledError. allSettled awaits ALL of them so in-flight
@@ -207,7 +344,7 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
         if (beat.layout !== "avatar") {
           try {
             const out = path.join(brollDir, `beat_${String(beat.index).padStart(4, "0")}.mp4`);
-            const res = await limitVisual(() => acquireVisual(runId, beat, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext, topicPool }));
+            const res = await limitVisual(() => acquireVisual(runId, beat, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext, topicPool, strictReal }));
             visualPath = res.path;
             actualSource.set(beat.index, res.kind === "ai" ? "ai" : "real");
           } catch (e) {
@@ -228,8 +365,9 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
             await limitAvatar(() =>
               generateAvatarClip(runId, avatar, beatAudio, clip, { title: `beat ${beat.index}`, resolution: cfg.format })
             );
-            // Cost Monitoring — HeyGen billed per generated clip-second (this beat slice).
-            recordHeygen(runId, Math.max(0, (beat.endMs - beat.startMs) / 1000));
+            // Cost Monitoring — HeyGen billed per generated clip-second (this beat slice),
+            // at the rate of the engine this avatar actually renders with.
+            recordHeygenEngine(runId, Math.max(0, (beat.endMs - beat.startMs) / 1000), billingEngine(avatar));
             avatarClipPath = clip;
           } catch (e) {
             if (e instanceof CancelledError) throw e; // cancel aborts the beat — never degrade to a new b-roll call
@@ -241,11 +379,12 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
             log(runId, "warn", `Beat ${beat.index} avatar failed (${detail}) — using b-roll for it`, {
               stage: "avatar_video",
             });
+            avatarDropped++;
             // Degrade to b-roll: if there's no visual yet (was a full avatar beat), fetch one.
             if (!visualPath) {
               try {
                 const out = path.join(brollDir, `beat_${String(beat.index).padStart(4, "0")}.mp4`);
-                const res = await limitVisual(() => acquireVisual(runId, { ...beat, source: beat.source }, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext, topicPool }));
+                const res = await limitVisual(() => acquireVisual(runId, { ...beat, source: beat.source }, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext, topicPool, strictReal }));
                 visualPath = res.path;
                 actualSource.set(beat.index, res.kind === "ai" ? "ai" : "real");
               } catch (e) {
@@ -342,7 +481,32 @@ export async function runStudioPipeline(runId: string, script: string): Promise<
         `real=${actualReal} ai=${actualAi} avg_acquire=${sec(avgAcquire)}s/beat`,
       { stage: "pipeline" }
     );
-    log(runId, "success", "Pipeline complete", { stage: "pipeline", data: { finalPath } });
+    /**
+     * The outcome must say what was actually delivered.
+     *
+     * Degrading a failed avatar beat to b-roll is right for a transient hiccup — it saves
+     * a long render whose voiceover is already paid for. But the run used to end on an
+     * unqualified "Pipeline complete" even when EVERY avatar beat was dropped, so an
+     * operator who picked an avatar got a faceless video and a green tick. The warnings
+     * were in the log, but the outcome contradicted them, and the outcome is what people
+     * read. The status stays "done" — a real video did render, and it is downloadable —
+     * but the run no longer claims to be something it isn't.
+     */
+    setDegraded.run(degradeCode(avatarDropped, avatarPlanned), runId);
+    if (avatarDropped > 0) {
+      const all = avatarDropped >= avatarPlanned;
+      log(
+        runId,
+        "warn",
+        `Pipeline complete — but WITHOUT the avatar on ${avatarDropped}/${avatarPlanned} avatar beat(s). ` +
+          (all
+            ? "The final video contains NO avatar footage — it was rendered faceless. Check the avatar still exists on your HeyGen account."
+            : "Those beats show b-roll instead."),
+        { stage: "pipeline", data: { finalPath, avatarDropped, avatarPlanned } }
+      );
+    } else {
+      log(runId, "success", "Pipeline complete", { stage: "pipeline", data: { finalPath } });
+    }
   } catch (e) {
     if (e instanceof CancelledError) {
       log(runId, "warn", "Pipeline cancelled by user", { stage: "pipeline" });
@@ -440,7 +604,16 @@ export async function resumeStudioPipeline(runId: string): Promise<void> {
     beginRun(runId); // claim ownership + take the in-process lock (blocks duplicate Resume)
     const tStart = Date.now();
     const cfg = readConfig(runId);
+    // Resume replays the ORIGINAL run's config_json, so real-footage-only survives a
+    // resume even if global settings changed in between.
+    const strictReal = strictRealFor(cfg);
     const avatar = readAvatar(runId);
+    // Resume re-enters here WITHOUT passing through /api/studio, so the route's Avatar V
+    // eligibility check never ran for this execution. Re-check now: eligibility is
+    // mutable and may have lapsed since the run was created (a resume can be days
+    // later). Billable HeyGen work starts below, so this is the last free moment —
+    // one live check per execution, exactly as on the fresh path.
+    await assertAvatarVStillEligible(runId, avatar);
     const beats = JSON.parse(fs.readFileSync(beatsPath, "utf-8")) as Beat[];
     if (!Array.isArray(beats) || beats.length === 0) {
       throw new Error("beats.json is empty or invalid — start a fresh run instead.");
@@ -463,6 +636,10 @@ export async function resumeStudioPipeline(runId: string): Promise<void> {
     const topicPool = createTopicPool();
     let reusedClips = 0;
     let regenVisual = 0;
+    // Same accounting as the main path — a resumed run that drops the avatar must not
+    // claim success either. Counted before the loop rewrites a failed beat to "broll".
+    const avatarPlanned = beats.filter((b) => b.layout === "avatar" || b.layout === "split").length;
+    let avatarDropped = 0;
     let regenAvatar = 0;
 
     const settled = await Promise.allSettled(
@@ -480,7 +657,7 @@ export async function resumeStudioPipeline(runId: string): Promise<void> {
           } else {
             try {
               const res = await limitVisual(() =>
-                acquireVisual(runId, beat, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext, topicPool })
+                acquireVisual(runId, beat, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext, topicPool, strictReal })
               );
               visualPath = res.path;
               regenVisual++;
@@ -507,7 +684,7 @@ export async function resumeStudioPipeline(runId: string): Promise<void> {
               await limitAvatar(() =>
                 generateAvatarClip(runId, avatar, beatAudio, clip, { title: `beat ${beat.index}`, resolution: cfg.format })
               );
-              recordHeygen(runId, Math.max(0, (beat.endMs - beat.startMs) / 1000));
+              recordHeygenEngine(runId, Math.max(0, (beat.endMs - beat.startMs) / 1000), billingEngine(avatar));
               avatarClipPath = clip;
               regenAvatar++;
             } catch (e) {
@@ -516,6 +693,7 @@ export async function resumeStudioPipeline(runId: string): Promise<void> {
               const cause = err.cause?.code || err.cause?.message;
               const detail = (cause ? `${err.message} [cause: ${cause}]` : err.message).slice(0, 180);
               log(runId, "warn", `Beat ${beat.index} avatar failed (${detail}) — using b-roll for it`, { stage: "avatar_video" });
+              avatarDropped++;
               if (!visualPath) {
                 const out = path.join(brollDir, `beat_${pad}.mp4`);
                 if (isReusableClip(out)) {
@@ -524,7 +702,7 @@ export async function resumeStudioPipeline(runId: string): Promise<void> {
                 } else {
                   try {
                     const res = await limitVisual(() =>
-                      acquireVisual(runId, { ...beat, source: beat.source }, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext, topicPool })
+                      acquireVisual(runId, { ...beat, source: beat.source }, out, usedIds, { aiStyle: cfg.aiStyle, resolution: cfg.format, videoContext, topicPool, strictReal })
                     );
                     visualPath = res.path;
                     regenVisual++;
@@ -580,10 +758,25 @@ export async function resumeStudioPipeline(runId: string): Promise<void> {
       setDuration.run(durationSec, runId);
     } catch {}
     updateRun.run("done", finalPath, runId);
-    log(runId, "success", `Resume complete — reassembled in ${((Date.now() - tStart) / 1000).toFixed(1)}s`, {
-      stage: "pipeline",
-      data: { finalPath },
-    });
+    const took = `${((Date.now() - tStart) / 1000).toFixed(1)}s`;
+    setDegraded.run(degradeCode(avatarDropped, avatarPlanned), runId);
+    if (avatarDropped > 0) {
+      const all = avatarDropped >= avatarPlanned;
+      log(
+        runId,
+        "warn",
+        `Resume complete (${took}) — but WITHOUT the avatar on ${avatarDropped}/${avatarPlanned} avatar beat(s). ` +
+          (all
+            ? "The final video contains NO avatar footage — it was rendered faceless. Check the avatar still exists on your HeyGen account."
+            : "Those beats show b-roll instead."),
+        { stage: "pipeline", data: { finalPath, avatarDropped, avatarPlanned } }
+      );
+    } else {
+      log(runId, "success", `Resume complete — reassembled in ${took}`, {
+        stage: "pipeline",
+        data: { finalPath },
+      });
+    }
   } catch (e) {
     if (e instanceof CancelledError) {
       log(runId, "warn", "Resume cancelled by user", { stage: "pipeline" });

@@ -9,6 +9,7 @@ export function SettingsField({
   set,
   required,
   placeholder,
+  displayValue,
 }: {
   label: string;
   settingKey: string;
@@ -16,6 +17,11 @@ export function SettingsField({
   set: Set;
   required?: boolean;
   placeholder?: string;
+  /**
+   * DISPLAY-ONLY override for the input's rendered text. The stored setting is untouched —
+   * pass "" to show the placeholder while a stale value stays saved. Omit for normal binding.
+   */
+  displayValue?: string;
 }) {
   return (
     <div>
@@ -27,7 +33,7 @@ export function SettingsField({
           </span>
         )}
       </label>
-      <input className="input" value={val(settingKey)} onChange={(e) => set(settingKey, e.target.value)} placeholder={placeholder} />
+      <input className="input" value={displayValue ?? val(settingKey)} onChange={(e) => set(settingKey, e.target.value)} placeholder={placeholder} />
     </div>
   );
 }

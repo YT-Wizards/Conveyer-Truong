@@ -13,6 +13,8 @@ interface Run {
   id: string;
   title: string | null;
   status: "pending" | "running" | "done" | "error" | "cancelled" | "interrupted";
+  /** Finished, but not as asked: 'avatar_all' = the video has no avatar footage. */
+  degraded?: "avatar_all" | "avatar_partial" | null;
   output_path: string | null;
 }
 interface SceneAsset {
@@ -258,9 +260,44 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
               Stop
             </button>
           )}
-          {run && <span className={`tag tag-${run.status}`}>{run.status}</span>}
+          {run &&
+            (run.status === "done" && run.degraded ? (
+              <span className="tag tag-degraded">done ⚠</span>
+            ) : (
+              <span className={`tag tag-${run.status}`}>{run.status}</span>
+            ))}
         </div>
       </div>
+
+      {/* ─── Degraded banner ────────────────────────────────────────────────
+          The run finished and the video is downloadable, so nothing here blocks it —
+          but an avatar run that rendered faceless used to look identical to one that
+          worked. This is the difference, stated where the operator collects the file
+          rather than buried in a warn line halfway up the log. */}
+      {run?.status === "done" && run.degraded && (
+        <div className="card" style={{ marginBottom: 14, borderColor: "rgba(252,211,77,0.4)" }}>
+          <h2 style={{ marginBottom: 6, color: "var(--warning)" }}>
+            {run.degraded === "avatar_all"
+              ? "Completed with warnings — no avatar footage"
+              : "Completed with warnings — some beats have no avatar"}
+          </h2>
+          <p className="muted" style={{ fontSize: 13, lineHeight: 1.55, margin: 0 }}>
+            {run.degraded === "avatar_all" ? (
+              <>
+                The video rendered, but <strong style={{ color: "var(--fg)" }}>every avatar beat failed</strong>, so
+                it contains no avatar — b-roll was used throughout. The usual cause is that the avatar no longer
+                exists on your HeyGen account. Check it on the Avatars page, then create the video again.
+              </>
+            ) : (
+              <>
+                The video rendered, but the avatar failed on some beats and{" "}
+                <strong style={{ color: "var(--fg)" }}>b-roll was used instead</strong> for those. See the log below
+                for which ones and why.
+              </>
+            )}
+          </p>
+        </div>
+      )}
 
       {/* ─── Resume banner — resumable run (interrupted / failed / cancelled) ─
           Shown from the REAL backend capability (canResume), not from scene-asset

@@ -7,7 +7,7 @@ import { resolveFfmpeg } from "../ffmpeg-bin";
 import { log } from "../logger";
 import { probeDurationSafe } from "./video-assemble";
 import { synthesizeFullScript } from "./tts";
-import { recordElevenlabs } from "./cost-ledger";
+import { recordElevenlabs, recordGroqTranscription, recordTranscribeFallback } from "./cost-ledger";
 import { pLimit } from "../plimit";
 import {
   keyFingerprint,
@@ -16,7 +16,8 @@ import {
   isVoiceRejection,
   classifyVoiceError,
 } from "./elevenlabs-voices";
-import { checkCancelled } from "../cancellation";
+import { checkCancelled, CancelledError } from "../cancellation";
+import { groqApiKeys } from "./groq-keys";
 
 /**
  * ElevenLabs full-script voiceover WITH word timings.
@@ -169,53 +170,286 @@ async function synthesizeViaProvider(
  * Recover per-word timings for an mp3. Prefers Groq Whisper word timestamps;
  * falls back to a proportional even split (so a run never fails just because no
  * Groq key is set).
+ *
+ * EXPORTED because it is provenance-free: it needs only a path to decodable audio,
+ * and the Whisper branch never reads `script` at all. That makes it the shared timing
+ * step for BOTH voiceover sources — synthesized here, and operator-uploaded (see
+ * voiceover-file.ts). `script` is used solely by the proportional fallback, so an
+ * uploaded voiceover (which has no script) passes "" and gets an empty result if
+ * Whisper is unavailable — which its caller must treat as a hard failure rather than
+ * shipping fabricated timings.
  */
-async function alignWords(runId: string, mp3Path: string, script: string, durationSec: number): Promise<WordTiming[]> {
-  const groqKey = getSetting("GROQ_API_KEY");
-  if (groqKey) {
+export async function alignWords(
+  runId: string,
+  mp3Path: string,
+  script: string,
+  durationSec: number,
+  opts?: { strict?: boolean }
+): Promise<WordTiming[]> {
+  const providers = transcribeProviders();
+  if (providers.length > 0) {
     try {
-      const w = await whisperWords(mp3Path, groqKey);
+      const { words: w, meteredSec } = await whisperWords(runId, mp3Path, providers);
+      // Cost Monitoring — transcription bills per hour of AUDIO once a chunk has been
+      // processed, so meter here: after the call returned, but BEFORE the empty-result
+      // check. A clip that transcribes to nothing (silence/music) was still billed.
+      // A call that THREW never reaches this line, which is right — a failed request
+      // isn't charged. Seconds are attributed per provider (a long file can be split
+      // between Groq and the fallback gateway mid-sequence).
+      if (meteredSec.groq > 0) recordGroqTranscription(runId, meteredSec.groq);
+      if (meteredSec.fallback > 0) recordTranscribeFallback(runId, meteredSec.fallback);
       if (w.length > 0) return w;
     } catch (e) {
+      // Strict mode (uploaded voiceover): there is no script to fall back on, so surface
+      // the REAL failure (quota, network, bad key) instead of letting the empty
+      // proportional result masquerade as "no speech detected".
+      if (opts?.strict) throw e;
       log(runId, "warn", `Whisper alignment failed (${(e as Error).message.slice(0, 120)}) — using proportional timing`, {
         stage: "voiceover",
       });
     }
   } else {
-    log(runId, "warn", "No GROQ_API_KEY — using proportional word timing (add a free Groq key for accurate sync)", {
+    log(runId, "warn", "No transcription provider — using proportional word timing (add a free Groq key, or a fallback gateway, for accurate sync)", {
       stage: "voiceover",
     });
   }
   return proportionalWords(script, durationSec);
 }
 
-/** Groq Whisper (whisper-large-v3) word-level timestamps. */
-async function whisperWords(mp3Path: string, groqKey: string): Promise<WordTiming[]> {
+/** One OpenAI-compatible /audio/transcriptions endpoint the aligner can call. */
+interface TranscribeProvider {
+  /** Display name for run logs ("Groq", "fallback (whisper-1)"). */
+  name: string;
+  /** Base URL up to and including /v1 — /audio/transcriptions is appended. */
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  /** Which cost recorder this provider's audio-seconds bill to. */
+  meter: "groq" | "fallback";
+  /** Longest audio (seconds) this provider accepts in ONE request — see WHISPER_CHUNK_SEC. */
+  maxChunkSec: number;
+}
+
+/**
+ * Configured transcription providers, in call order: the Groq key POOL first (free
+ * tier — GROQ_API_KEY may hold several keys, one per line; see groq-keys.ts), then the
+ * operator's fallback gateway (any OpenAI-compatible /audio/transcriptions endpoint —
+ * OpenAI itself, or a reseller like v98store). Each pooled Groq key becomes its OWN
+ * provider, so the failover engine in whisperWords rotates key→key on a rate-limit
+ * exactly as it fails Groq→fallback (no separate rotation code). Word-timing
+ * transcription works when at least ONE provider is configured; the gates in
+ * /api/studio and voiceoverFromFile check this list's length, not GROQ_API_KEY alone.
+ */
+export function transcribeProviders(): TranscribeProvider[] {
+  const out: TranscribeProvider[] = [];
+  const groqKeys = groqApiKeys();
+  groqKeys.forEach((key, i) => {
+    // Name each pool member distinctly so failover logs read "Groq #1 … switching to
+    // Groq #2" instead of "Groq … switching to Groq". Fingerprint (first4…last4) tells
+    // the operator WHICH key hit its limit without ever logging the whole secret.
+    const name = groqKeys.length > 1 ? `Groq #${i + 1} (${keyFingerprint(key)})` : "Groq";
+    out.push({ name, baseUrl: "https://api.groq.com/openai/v1", apiKey: key, model: "whisper-large-v3", meter: "groq", maxChunkSec: WHISPER_CHUNK_SEC });
+  });
+  const fbUrl = getSetting("TRANSCRIBE_FALLBACK_BASE_URL").trim().replace(/\/+$/, "");
+  const fbKey = getSetting("TRANSCRIBE_FALLBACK_API_KEY").trim();
+  if (fbUrl && fbKey) {
+    const model = getSetting("TRANSCRIBE_FALLBACK_MODEL").trim() || "whisper-1";
+    out.push({ name: `fallback (${model})`, baseUrl: fbUrl, apiKey: fbKey, model, meter: "fallback", maxChunkSec: FALLBACK_CHUNK_SEC });
+  }
+  return out;
+}
+
+/**
+ * Longest audio sent to Groq in ONE request. Groq caps uploads at 25 MB; our
+ * mono/16 kHz/64 kbps downmix is ~8 kB/s, so 25 min ≈ 12 MB — half the cap.
+ * Anything longer is SEGMENTED at this boundary and transcribed chunk by chunk,
+ * each chunk's word timings offset by the summed real duration of the chunks
+ * before it. This is what lets a multi-hour uploaded voiceover be timed at all.
+ */
+const WHISPER_CHUNK_SEC = 1500;
+
+/**
+ * The fallback gateway needs SMALLER chunks than Groq. v98store's nginx rejects
+ * the 25-min ≈ 12 MB downmix chunk with 413 Request Entity Too Large, while a
+ * 10-min ≈ 4.8 MB chunk transcribes fine (both measured live, 2026-07-28).
+ * Segmentation happens ONCE, before any provider is tried, so when a fallback is
+ * configured the whole sequence uses the smallest configured provider's size — a
+ * chunk must be able to fail over mid-sequence without being re-cut, and Groq is
+ * indifferent to the extra requests (its caps are per-request bytes and
+ * audio-seconds, not request count).
+ */
+const FALLBACK_CHUNK_SEC = 600;
+
+/** Whisper word-level timestamps via the configured provider chain. Transparently chunks
+ *  long audio; a chunk that fails on one provider fails over to the next and STAYS there
+ *  for the remaining chunks (a rate-limited Groq won't recover mid-file). */
+async function whisperWords(
+  runId: string,
+  mp3Path: string,
+  providers: TranscribeProvider[]
+): Promise<{ words: WordTiming[]; meteredSec: { groq: number; fallback: number } }> {
   const ff = resolveFfmpeg();
-  const wav = path.join(os.tmpdir(), `vo-align-${process.pid}-${Date.now()}.mp3`);
-  const ex = spawnSync(ff, ["-y", "-i", mp3Path, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", wav], { stdio: "pipe" });
+  const stamp = `${process.pid}-${Date.now()}`;
+  const chunkPattern = path.join(os.tmpdir(), `vo-align-${stamp}-%03d.mp3`);
+  // Cut at the SMALLEST configured provider's cap: any chunk may need to fail
+  // over mid-sequence, so every chunk must fit every provider in the chain.
+  const chunkSecLimit = Math.min(...providers.map((p) => p.maxChunkSec));
+  // Downmix AND segment in one pass. Re-encoding (libmp3lame via -b:a) makes the
+  // segment boundaries exact; a single short file simply produces one segment,
+  // so the short and long paths are the same code.
+  const ex = spawnSync(
+    ff,
+    ["-y", "-i", mp3Path, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k",
+     "-f", "segment", "-segment_time", String(chunkSecLimit), chunkPattern],
+    { stdio: "pipe" }
+  );
   if (ex.status !== 0) throw new Error("ffmpeg audio extract for alignment failed");
+  const dir = os.tmpdir();
+  const chunks = fs.readdirSync(dir)
+    .filter((f) => f.startsWith(`vo-align-${stamp}-`) && f.endsWith(".mp3"))
+    .sort()
+    .map((f) => path.join(dir, f));
+  if (chunks.length === 0) throw new Error("ffmpeg audio extract produced no output");
+
   try {
+    const words: WordTiming[] = [];
+    const meteredSec = { groq: 0, fallback: 0 };
+    let offsetMs = 0;
+    let active = 0; // index into providers — advances on failover, never goes back
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i];
+      if (chunks.length > 1) {
+        log(runId, "info", `Transcribing audio for word timings — chunk ${i + 1}/${chunks.length} (${providers[active].name})`, {
+          stage: "voiceover",
+        });
+      }
+      let w: WordTiming[];
+      for (;;) {
+        try {
+          // Only the LAST provider in the chain waits out long rate-limit windows;
+          // any earlier one fails fast so the chunk moves to the next provider.
+          w = await whisperChunk(runId, chunk, providers[active], active === providers.length - 1);
+          break;
+        } catch (e) {
+          if (e instanceof CancelledError || active >= providers.length - 1) throw e;
+          const msg = e instanceof Error ? e.message : String(e);
+          active++;
+          log(runId, "warn", `${providers[active - 1].name} transcription failed (${msg.slice(0, 120)}) — switching to ${providers[active].name}`, {
+            stage: "voiceover",
+          });
+        }
+      }
+      // Offset by the chunk's REAL duration (not WHISPER_CHUNK_SEC): the last
+      // chunk is shorter, and encoder padding makes boundaries approximate.
+      const chunkSec = await probeDurationSafe(chunk);
+      meteredSec[providers[active].meter] += chunkSec;
+      for (const t of w) words.push({ word: t.word, startMs: t.startMs + offsetMs, endMs: t.endMs + offsetMs });
+      offsetMs += Math.round(chunkSec * 1000);
+    }
+    return { words, meteredSec };
+  } finally {
+    for (const c of chunks) {
+      try { fs.unlinkSync(c); } catch {}
+    }
+  }
+}
+
+/** Sleep that a Stop click can interrupt: long quota waits (up to 30 min) would
+ *  otherwise keep a cancelled run alive to its next Groq request. */
+async function cancellableSleep(runId: string, ms: number): Promise<void> {
+  const SLICE_MS = 5_000;
+  for (let waited = 0; waited < ms; waited += SLICE_MS) {
+    checkCancelled(runId);
+    await new Promise((res) => setTimeout(res, Math.min(SLICE_MS, ms - waited)));
+  }
+  checkCancelled(runId);
+}
+
+/** One transcription request against an OpenAI-compatible /audio/transcriptions
+ *  endpoint, with retries on rate-limit / transient errors.
+ *
+ *  `patient` = this is the LAST provider in the chain, so waiting is the only option:
+ *  honor long Retry-After windows (a multi-hour upload can trip Groq's
+ *  audio-seconds-per-hour quota partway through its chunk sequence — waiting out a
+ *  429 is what lets the sequence finish). When another provider remains, waiting is
+ *  the WRONG option: fail fast so the chunk moves on instead of sleeping. */
+async function whisperChunk(
+  runId: string,
+  chunkPath: string,
+  provider: TranscribeProvider,
+  patient: boolean
+): Promise<WordTiming[]> {
+  const MAX_ATTEMPTS = patient ? 6 : 2;
+  let lastErr = "";
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    checkCancelled(runId); // a stopped run must not keep burning quota (or sleep on)
     const fd = new FormData();
-    fd.append("file", new Blob([fs.readFileSync(wav)], { type: "audio/mpeg" }), "audio.mp3");
-    fd.append("model", "whisper-large-v3");
+    fd.append("file", new Blob([fs.readFileSync(chunkPath)], { type: "audio/mpeg" }), "audio.mp3");
+    fd.append("model", provider.model);
     fd.append("response_format", "verbose_json");
     fd.append("timestamp_granularities[]", "word");
-    const r = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${groqKey}` },
-      body: fd,
-    });
-    if (!r.ok) throw new Error(`Groq Whisper ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    let r: Response;
+    try {
+      r = await fetch(`${provider.baseUrl}/audio/transcriptions`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${provider.apiKey}` },
+        body: fd,
+        // A 10-min chunk transcribes in ~1 min; a gateway that accepts the upload
+        // and then never answers (observed once on v98store) would otherwise hold
+        // the run open forever. Timing out lands in the retry/failover path below.
+        signal: AbortSignal.timeout(300_000),
+      });
+    } catch (e) {
+      lastErr = `${provider.name} Whisper network error: ${e instanceof Error ? e.message : String(e)}`;
+      if (attempt < MAX_ATTEMPTS) {
+        await cancellableSleep(runId, patient ? Math.min(15_000 * attempt, 60_000) : 10_000);
+        continue;
+      }
+      throw new Error(lastErr);
+    }
+    if (!r.ok) {
+      lastErr = `${provider.name} Whisper ${r.status}: ${(await r.text()).slice(0, 200)}`;
+      // A multiplexing gateway (v98store) can transiently 404 a request it routes to
+      // an upstream that lacks the model — observed live 2026-07-28: the same
+      // whisper-1 model transcribed the two preceding chunks, then one request got
+      // an Anthropic-shaped `not_found_error` back. A retry lands on a different
+      // upstream, so 404/408 are transient there, and there is no Retry-After to
+      // honor — just back off briefly.
+      const misroute = r.status === 404 || r.status === 408;
+      if ((r.status === 429 || r.status >= 500 || misroute) && attempt < MAX_ATTEMPTS) {
+        // Honor Retry-After when the provider sends it (Groq does on quota 429s). An
+        // hourly audio-seconds quota can demand waits far beyond a backoff — a long
+        // upload legitimately needs to sit out most of an hour mid-sequence, so the
+        // patient cap is 30 min, and the wait is LOGGED so the run never looks frozen.
+        // An impatient provider never sleeps more than 20s — failover is cheaper.
+        const retryAfterSec = Number(r.headers.get("retry-after"));
+        let waitMs = misroute
+          ? Math.min(5_000 * attempt, 20_000)
+          : Number.isFinite(retryAfterSec) && retryAfterSec > 0
+          ? Math.min(retryAfterSec * 1000, 1_800_000)
+          : Math.min(30_000 * attempt, 120_000);
+        if (!patient) {
+          if (waitMs > 20_000) throw new Error(lastErr);
+          waitMs = Math.min(waitMs, 20_000);
+        }
+        const why = r.status === 429 ? `${provider.name} rate limit reached` : `${provider.name} error ${r.status}`;
+        log(
+          runId,
+          "warn",
+          `${why} — waiting ${Math.round(waitMs / 1000)}s before retry (attempt ${attempt}/${MAX_ATTEMPTS})`,
+          { stage: "voiceover" }
+        );
+        await cancellableSleep(runId, waitMs);
+        continue;
+      }
+      throw new Error(lastErr);
+    }
     const j = (await r.json()) as { words?: { word: string; start: number; end: number }[] };
     return (j.words ?? [])
       .map((w) => ({ word: (w.word || "").trim(), startMs: Math.round(w.start * 1000), endMs: Math.round(w.end * 1000) }))
       .filter((w) => w.word.length > 0);
-  } finally {
-    try {
-      fs.unlinkSync(wav);
-    } catch {}
   }
+  throw new Error(lastErr || "Groq Whisper exhausted retries");
 }
 
 /** Even split of the script's words across the audio duration (no API needed). */

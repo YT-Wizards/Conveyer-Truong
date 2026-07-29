@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getSetting } from "../settings";
 import { log } from "../logger";
 import { synthesizeFullScript } from "./tts";
+import { groqApiKeys, groqTranscribe } from "./groq-keys";
 import type { Scene } from "./scene-split";
 
 /** One transcribed word from Whisper, in milliseconds. */
@@ -161,32 +161,23 @@ export async function alignToExistingAudio(
  * Pricing as of writing: $0.111/hour audio. A 3-minute video ≈ $0.006.
  */
 async function transcribeWithGroqWhisper(audioPath: string): Promise<TranscriptWord[]> {
-  const apiKey = getSetting("GROQ_API_KEY");
-  if (!apiKey) {
+  if (groqApiKeys().length === 0) {
     throw new Error(
       "GROQ_API_KEY is not set — required for single-shot TTS mode. Paste it in /settings."
     );
   }
 
   const buffer = fs.readFileSync(audioPath);
-  const blob = new Blob([buffer], { type: "audio/mpeg" });
-  const fd = new FormData();
-  fd.append("file", blob, "full.mp3");
-  fd.append("model", "whisper-large-v3");
-  fd.append("response_format", "verbose_json");
-  fd.append("timestamp_granularities[]", "word");
-
-  const r = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}` },
-    body: fd,
-  });
-  if (!r.ok) {
-    const errBody = await r.text();
-    throw new Error(`Groq Whisper ${r.status}: ${errBody.slice(0, 400)}`);
-  }
-
-  const json = (await r.json()) as {
+  // groqTranscribe rotates through the key pool on rate-limit / bad key / 5xx.
+  // The form is rebuilt per attempt because fetch consumes the FormData body.
+  const json = (await groqTranscribe(() => {
+    const fd = new FormData();
+    fd.append("file", new Blob([buffer], { type: "audio/mpeg" }), "full.mp3");
+    fd.append("model", "whisper-large-v3");
+    fd.append("response_format", "verbose_json");
+    fd.append("timestamp_granularities[]", "word");
+    return fd;
+  })) as {
     words?: { word: string; start: number; end: number }[];
     text?: string;
     duration?: number;

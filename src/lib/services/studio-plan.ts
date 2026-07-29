@@ -265,38 +265,82 @@ function buildPlanPrompt(
 }
 
 /**
+ * Exported for tests: parse the planner's JSON array, salvaging what a corrupt
+ * response still contains. Gemini occasionally emits an array that dies mid-row
+ * (truncation or an unescaped quote) — run 3aebde5e lost TWO whole chunks (12
+ * beats) to `JSON.parse` throwing on such a tail, dumping them onto word-salad
+ * keyword queries. Rows are flat objects, so cutting back to the last complete
+ * `}` and closing the array recovers every intact leading row; the missing rows
+ * fall to the keyword planner individually instead of the whole chunk.
+ */
+export function parsePlannerJson(text: string): GeminiQuery[] {
+  // A truncated response has no closing "]", so the array match fails — fall
+  // back to everything from the first "[" so the repair loop still has the rows.
+  const start = text.indexOf("[");
+  const raw = text.match(/\[[\s\S]*\]/)?.[0] ?? (start >= 0 ? text.slice(start) : text);
+  try {
+    return JSON.parse(raw) as GeminiQuery[];
+  } catch {
+    /* repair below */
+  }
+  for (let i = raw.lastIndexOf("}"); i > 0; i = raw.lastIndexOf("}", i - 1)) {
+    try {
+      const arr = JSON.parse(`${raw.slice(0, i + 1)}]`);
+      if (Array.isArray(arr) && arr.length > 0) return arr as GeminiQuery[];
+    } catch {
+      /* keep cutting back */
+    }
+  }
+  throw new Error(`unparseable planner JSON (${raw.length} chars)`);
+}
+
+/**
  * One Gemini planning request for a single chunk. Delegates all model
  * selection / retry / failover to the shared {@link callGemini} helper (each
  * live model tried once, 45s timeout, transient → back off + fail over,
- * permanent 404/4xx → skip). Returns the parsed rows, or null if every live
- * model failed — the caller then leaves those beats to the keyword fallback.
+ * permanent 404/4xx → skip). A response that transports fine but does not parse
+ * gets ONE fresh request (callGemini only retries transport failures, so a
+ * malformed body used to sink the whole chunk on the first try). Returns the
+ * parsed rows, or null if every attempt failed — the caller then leaves those
+ * beats to the keyword fallback.
  */
-async function requestPlanChunk(prompt: string, runId: string, apiKey: string, model: string): Promise<GeminiQuery[] | null> {
+async function requestPlanChunk(prompt: string, runId: string, apiKey: string, model: string, expectedRows: number): Promise<GeminiQuery[] | null> {
   const body = JSON.stringify({
     contents: [{ role: "user", parts: [{ text: prompt }] }],
     generationConfig: { responseMimeType: "application/json", temperature: 0, maxOutputTokens: 20000, thinkingConfig: { thinkingBudget: 0 } },
   });
-  try {
-    const { json: j, model: usedModel } = await callGemini({
-      apiKey,
-      model,
-      body,
-      timeoutMs: 45_000, // a hung Gemini request once stalled planning for minutes
-      onFailure: ({ attempt, maxAttempts, model: m, nextModel, reason, kind }) => {
-        log(runId, "warn",
-          `Gemini attempt ${attempt}/${maxAttempts} — model ${m}: ${reason.slice(0, 80)}. ${kind === "permanent" ? "Permanent error, skipping model." : "Transient error."}` +
-          (nextModel ? ` ${kind === "permanent" ? "Trying" : "Retrying with"} ${nextModel}.` : ""),
-          { stage: "plan" });
-      },
-    });
-    const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-    // Cost Monitoring — planner is a Gemini text call; meter real token usage.
-    recordGemini(runId, "geminiText", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, usedModel);
-    return JSON.parse(text.match(/\[[\s\S]*\]/)?.[0] ?? text) as GeminiQuery[];
-  } catch (e) {
-    log(runId, "warn", `Gemini planner unavailable (${(e as Error).message.slice(0, 120)}) — falling back to keyword planner for those beats`, { stage: "plan" });
-    return null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const { json: j, model: usedModel } = await callGemini({
+        apiKey,
+        model,
+        body,
+        timeoutMs: 45_000, // a hung Gemini request once stalled planning for minutes
+        onFailure: ({ attempt: a, maxAttempts, model: m, nextModel, reason, kind }) => {
+          log(runId, "warn",
+            `Gemini attempt ${a}/${maxAttempts} — model ${m}: ${reason.slice(0, 80)}. ${kind === "permanent" ? "Permanent error, skipping model." : "Transient error."}` +
+            (nextModel ? ` ${kind === "permanent" ? "Trying" : "Retrying with"} ${nextModel}.` : ""),
+            { stage: "plan" });
+        },
+      });
+      const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
+      // Cost Monitoring — planner is a Gemini text call; meter real token usage.
+      recordGemini(runId, "geminiText", j.usageMetadata?.promptTokenCount ?? 0, j.usageMetadata?.candidatesTokenCount ?? 0, usedModel);
+      const rows = parsePlannerJson(text);
+      if (rows.length < expectedRows) {
+        log(runId, "debug", `Planner chunk returned ${rows.length}/${expectedRows} rows (salvaged from a malformed response) — missing beats use the keyword fallback`, { stage: "plan" });
+      }
+      return rows;
+    } catch (e) {
+      const msg = (e as Error).message.slice(0, 120);
+      if (attempt === 0) {
+        log(runId, "debug", `Gemini planner response unusable (${msg}) — retrying chunk once`, { stage: "plan" });
+        continue;
+      }
+      log(runId, "warn", `Gemini planner unavailable (${msg}) — falling back to keyword planner for those beats`, { stage: "plan" });
+    }
   }
+  return null;
 }
 
 /** Ask Gemini for a concrete visual search query (+ AI prompt) per beat. Best-effort. */
@@ -322,7 +366,7 @@ async function planVisualQueries(
   for (let start = 0; start < beats.length; start += PLAN_CHUNK_SIZE) {
     const chunk = beats.slice(start, start + PLAN_CHUNK_SIZE);
     const prompt = buildPlanPrompt(chunk, guidance, scriptContext, carryOver);
-    const arr = await requestPlanChunk(prompt, runId, apiKey, model);
+    const arr = await requestPlanChunk(prompt, runId, apiKey, model, chunk.length);
     if (arr) {
       for (const q of arr) {
         if (typeof q.index === "number" && q.visual_query) {

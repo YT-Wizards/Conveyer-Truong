@@ -292,6 +292,12 @@ select.input:focus {
   background: var(--warning-soft);
   color: var(--warning);
 }
+/* A run that finished but didn't deliver what was asked for. Deliberately NOT the
+   green .tag-done: at a glance in the list it must not read as a clean success. */
+.tag-degraded {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
 
 /* ── Badges (small inline chips) ───────────────────────────────────────── */
 .badge {

@@ -101,6 +101,15 @@ describe("isBenignFrameworkError (uncaughtException filter)", () => {
     expect(lifecycle.isBenignFrameworkError(new Error("Invalid state: Controller is already closed"))).toBe(true);
   });
 
+  it("treats undici informational socket errors as benign (do NOT exit)", () => {
+    // exactly what killed the server on 2026-07-27 (run 700ad2d3)
+    const byCode = Object.assign(new Error("socket idle timeout"), { code: "UND_ERR_INFO" });
+    byCode.name = "InformationalError";
+    expect(lifecycle.isBenignFrameworkError(byCode)).toBe(true);
+    // message-only match (some throws lose the code)
+    expect(lifecycle.isBenignFrameworkError(new Error("socket idle timeout"))).toBe(true);
+  });
+
   it("treats genuine pipeline faults as fatal (WILL exit → recover)", () => {
     expect(lifecycle.isBenignFrameworkError(new Error("ffmpeg exited with code 1"))).toBe(false);
     expect(lifecycle.isBenignFrameworkError(new TypeError("cannot read properties of undefined"))).toBe(false);

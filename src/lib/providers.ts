@@ -11,7 +11,7 @@
  */
 import type { SettingKey } from "./settings";
 
-export type VoiceProviderId = "elevenlabs" | "genaipro" | "69labs" | "heygen" | "minimax";
+export type VoiceProviderId = "elevenlabs" | "genaipro" | "algrow" | "69labs" | "heygen" | "minimax";
 
 export interface VoiceProviderMeta {
   id: VoiceProviderId;
@@ -32,9 +32,10 @@ export interface VoiceProviderMeta {
 export const VOICE_PROVIDERS: VoiceProviderMeta[] = [
   { id: "elevenlabs", label: "ElevenLabs", selectLabel: "ElevenLabs (direct)", apiKey: "ELEVENLABS_API_KEY", voiceIdKey: "ELEVENLABS_VOICE_ID", voicesEndpoint: "el" },
   { id: "genaipro", label: "GenAIPro", selectLabel: "GenAIPro", apiKey: "GENAIPRO_API_KEY", voiceIdKey: "GENAIPRO_VOICE_ID" },
+  { id: "algrow", label: "Algrow", selectLabel: "Algrow (Stealth / cloned voices)", apiKey: "ALGROW_API_KEY", voiceIdKey: "ALGROW_VOICE_ID" },
   { id: "69labs", label: "69labs", selectLabel: "69labs (ElevenLabs / EdgeTTS / clone)", apiKey: "LABS69_API_KEY", voiceIdKey: "TTS_VOICE_ID" },
   { id: "heygen", label: "HeyGen", selectLabel: "HeyGen", apiKey: "HEYGEN_API_KEY", voiceIdKey: "HEYGEN_VOICE_ID", voicesEndpoint: "hg" },
-  { id: "minimax", label: "MiniMax", selectLabel: "MiniMax", apiKey: "MINIMAX_API_KEY", voiceIdKey: "MINIMAX_VOICE_ID", extraKeys: [{ key: "MINIMAX_GROUP_ID", label: "MiniMax — Group ID" }] },
+  { id: "minimax", label: "MiniMax", selectLabel: "MiniMax (cloned voices)", apiKey: "MINIMAX_API_KEY", voiceIdKey: "MINIMAX_VOICE_ID", extraKeys: [{ key: "MINIMAX_BASE_URL", label: "MiniMax — Gateway base URL (optional, e.g. https://v98store.com)" }, { key: "MINIMAX_GROUP_ID", label: "MiniMax — Group ID (native only; leave blank when using a gateway)" }] },
 ];
 
 const DEFAULT_VOICE_PROVIDER = VOICE_PROVIDERS[0]; // elevenlabs
@@ -49,7 +50,7 @@ export function providerVoiceLabel(id: string | null | undefined): string {
   return `${voiceProviderMeta(id).label} Voice ID`;
 }
 
-export type AiProviderId = "kie" | "69labs" | "magnific";
+export type AiProviderId = "gpt" | "kie" | "69labs" | "magnific";
 export type AiMedia = "image" | "video";
 
 /** One selectable generation model. `id` is the exact provider string persisted to the setting. */
@@ -87,6 +88,20 @@ export interface AiProviderMeta {
 }
 
 export const AI_PROVIDERS: AiProviderMeta[] = [
+  {
+    // Image-only on purpose: the OpenAI-compatible gateway serves gpt-image, which
+    // has no video model — so no `video` catalog and the UI renders no video select.
+    id: "gpt",
+    selectLabel: "GPT Image (gpt-image-2)",
+    apiKey: "GPT_IMAGE_API_KEY",
+    image: {
+      key: "GPT_IMAGE_MODEL",
+      models: [
+        { id: "gpt-image-2", label: "GPT Image 2", recommended: true },
+        { id: "gpt-image-1", label: "GPT Image 1" },
+      ],
+    },
+  },
   {
     id: "kie",
     selectLabel: "kie.ai (nano-banana / Veo)",
@@ -127,8 +142,14 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
   },
 ];
 
+/**
+ * Explicit, NOT positional — kie stays the fallback for unknown/empty ids even
+ * though GPT Image is listed first in the selector. (Mirrors DEFAULT_VOICE_PROVIDER.)
+ */
+const DEFAULT_AI_PROVIDER = AI_PROVIDERS.find((p) => p.id === "kie")!;
+
 export function aiProviderMeta(id: string | null | undefined): AiProviderMeta {
-  return AI_PROVIDERS.find((p) => p.id === id) ?? AI_PROVIDERS[0];
+  return AI_PROVIDERS.find((p) => p.id === id) ?? DEFAULT_AI_PROVIDER;
 }
 
 /** The provider's catalog for one media, or undefined if it can't generate that media. */
